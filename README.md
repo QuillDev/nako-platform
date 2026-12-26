@@ -4,7 +4,7 @@ Standalone Blood services for files, links, process operations, audio, media and
 
 ## Use it
 
-With Blood 0.0.23, add this repository as a submodule, list its directory as a workspace member and depend on `nako.platform` with `allow_ffi: true`. Provide `std.Unsafe` around the host services at the application root. Run `blood check` in this checkout to check the package on its own.
+With Blood 0.0.24, add this repository as a submodule, list its directory as a workspace member and depend on `nako.platform` with `allow_ffi: true`. Provide `std.Unsafe` around the host services at the application root. Run `blood check` in this checkout to check the package on its own.
 
 For Windows services, provide `nako.platform.Win` at the root. For audio, add `nako.platform.Sound.Live` to the same `provide` so workers share one microphone and playback queue.
 
