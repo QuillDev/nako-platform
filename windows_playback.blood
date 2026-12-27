@@ -1,0 +1,136 @@
+/// Drive the synchronous Windows reader from the same worker that polls playback.
+namespace nako.platform
+
+struct WindowsPlayer {
+    reader: Reader = Reader {}, video: Track = Track { stream: VIDEO_STREAM }, audio: Track = Track { stream: AUDIO_STREAM }
+    out: Speaker = Speaker {}, volume: i32 = 1000, rate: i64 = 1000
+    state: i64 = PAUSED, tick: u64 = 0, pos: i64 = 0, preview: bool = true
+}
+
+fn WindowsPlayer.close(mut p: WindowsPlayer) needs { MediaApi, Win } {
+    p.out.hush(0)
+    p.out.close_idle()
+    p.video.clear()
+    p.audio.clear()
+    p.reader.close()
+    p = WindowsPlayer {}
+}
+
+fn WindowsPlayer.seek(mut p: WindowsPlayer, at: i64) needs { MediaApi, Win } {
+    let ns = if p.reader.len > 0 { std.num.clamp(at, 0, p.reader.len) } else { std.num.max(at, 0) }
+    p.out.hush(0)
+    p.video.clear()
+    p.audio.clear()
+    if !p.reader.seek(ns) { p.state = FAILED; return }
+    p.video.ended = false
+    p.audio.ended = false
+    p.pos = ns
+    p.tick = Win.ticks()
+    p.preview = true
+    if p.state == ENDED { p.state = PAUSED }
+}
+
+fn WindowsPlayer.play(mut p: WindowsPlayer, on: bool) needs { MediaApi, Win } {
+    if p.state == ENDED && on { p.seek(0) }
+    if p.state == FAILED || p.state == ENDED { return }
+    if !on { p.out.hush(0) }
+    p.tick = Win.ticks()
+    p.state = if on { PLAYING } else { PAUSED }
+}
+
+/// Contiguous RGB32 is BGRX, with rows in display order for a positive stride.
+priv fn picture(mut bytes: [u8], w: u64, h: u64, bottom_up: bool) {
+    for y in 0..(if bottom_up { (h + 1) / 2 } else { h }) {
+        let row = if bottom_up { h - 1 - y } else { y }
+        for x in 0..w {
+            let i = (y * w + x) * 4
+            let j = (row * w + x) * 4
+            let b = bytes[i]; let g = bytes[i + 1]; let r = bytes[i + 2]
+            if i != j { bytes[i] = bytes[j + 2]; bytes[i + 1] = bytes[j + 1]; bytes[i + 2] = bytes[j]; bytes[i + 3] = 255 }
+            bytes[j] = r; bytes[j + 1] = g; bytes[j + 2] = b; bytes[j + 3] = 255
+        }
+    }
+}
+
+priv fn WindowsPlayer.frame(mut p: WindowsPlayer) -> Option<Picture> needs { MediaApi } {
+    if p.reader.width == 0 || (!p.preview && p.state == PAUSED) { return .None }
+    // A seek can start at an earlier keyframe. Bound preroll work per poll.
+    for skip in 0..8 {
+        if !p.video.read(mut p.reader) { p.state = FAILED; return .None }
+        if p.video.sample == 0 {
+            if p.video.ended && p.preview {
+                p.preview = false
+                if p.pos == 0 { p.state = FAILED }
+            }
+            break
+        }
+        if !p.preview && p.video.at > p.pos { break }
+        let span = if p.video.duration > 0 { p.video.duration } else { 50_000_000 }
+        // When a decoder falls behind, still present a frame instead of
+        // spending every poll dropping late samples.
+        if p.pos - p.video.at >= span && (p.preview || skip < 2) { p.video.clear(); continue }
+        let w = p.reader.width; let h = p.reader.height
+        let n = w * h * 4
+        let .Some(bytes) = p.video.take(n) else { p.state = FAILED; return .None }
+        if bytes.len() != n { p.state = FAILED; return .None }
+        picture(mut bytes, w, h, p.reader.stride < 0)
+        p.preview = false
+        return .Some(Picture { w: w.to_u32(), h: h.to_u32(), rgba: bytes })
+    }
+    .None
+}
+
+/// Mix signed 16-bit PCM to the speaker's 48 kHz mono format at the chosen speed.
+priv fn mono_pcm(bytes: [u8], channels: u64, hz: u64, rate: i64, volume: i32) -> Vec<u8> {
+    let step = hz * rate.to_u64()
+    let count = bytes.len() / (channels * 2) * 48_000_000 / step
+    let pcm = Vec.filled(count * 2, 0u8)
+    for i in 0..count {
+        let frame = i * step / 48_000_000
+        let sum: i32 = 0
+        for c in 0..channels {
+            let at = (frame * channels + c) * 2
+            sum += std.bytes.load_i16_le(bytes, at).to_i32()
+        }
+        let value = (sum * volume / (channels.to_i32() * 1000)).to_i16().to_u16()
+        std.bytes.store_u16_le_slice(mut pcm, i * 2, value)
+    }
+    pcm
+}
+
+priv fn WindowsPlayer.sound(mut p: WindowsPlayer) needs { MediaApi, Win } {
+    p.out.drop_played()
+    for _ in 0..12 {
+        if p.out.lines.len() >= 16 { return }
+        if !p.audio.read(mut p.reader) { p.state = FAILED; return }
+        if p.audio.sample == 0 || p.audio.at - p.pos > 80_000 * p.rate { return }
+        if p.volume == 0 || p.pos - p.audio.at > std.num.max(p.audio.duration, 80_000_000) { p.audio.clear(); continue }
+        let .Some(bytes) = p.audio.take(1_048_576) else { p.state = FAILED; return }
+        let pcm = mono_pcm(bytes, p.reader.channels, p.reader.hz, p.rate, p.volume)
+        if !p.out.play(0, pcm) && p.reader.width == 0 { p.state = FAILED; return }
+    }
+}
+
+fn WindowsPlayer.look(mut p: WindowsPlayer) -> Playback needs { MediaApi, Win } {
+    if p.state == FAILED || p.state == ENDED {
+        p.out.drop_played()
+        p.out.close_idle()
+        return Playback { state: p.state, pos: p.pos, len: p.reader.len }
+    }
+    let starting = p.preview && p.reader.width != 0
+    if p.state == PLAYING && !starting {
+        let now = Win.ticks()
+        p.pos = std.i64.saturating_add(p.pos, (now - p.tick).to_i64() * p.rate * 1000)
+        p.tick = now
+    }
+    let frame = p.frame()
+    if p.state == PLAYING && p.reader.hz != 0 && (!p.preview || p.reader.width == 0) { p.sound() }
+    if starting { p.tick = Win.ticks() }
+    let len = p.reader.len
+    let done = (p.reader.width == 0 || p.video.ended) && (p.reader.hz == 0 || p.audio.ended)
+    if p.state != FAILED && ((len > 0 && p.pos >= len) || (done && len <= 0)) {
+        if len > 0 { p.pos = len }
+        p.state = ENDED
+    }
+    Playback { state: p.state, pos: p.pos, len, frame }
+}

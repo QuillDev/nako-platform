@@ -1,16 +1,17 @@
 namespace nako.platform
 
 priv const LOADING: i64 = 0
-priv const PAUSED: i64 = 1
-priv const PLAYING: i64 = 2
-priv const ENDED: i64 = 3
-priv const FAILED: i64 = 4
+const PAUSED: i64 = 1
+const PLAYING: i64 = 2
+const ENDED: i64 = 3
+const FAILED: i64 = 4
 priv const GST_NULL: i32 = 1
 priv const GST_PAUSED: i32 = 3
 priv const GST_PLAYING: i32 = 4
 priv const GST_TIME: i32 = 3
 
 struct Player {
+    windows: WindowsPlayer = WindowsPlayer {}
     checked: bool = false, gst: Option<Gst> = .None
     id: u64 = 0, play: u64 = 0, bus: u64 = 0, out: u64 = 0, key: u64 = 0
     rate: f64 = 1.0, pos: i64 = 0, len: i64 = -1, wanted: i64 = -1, since: i64 = 0
@@ -23,7 +24,8 @@ priv fn seconds() -> i64 needs { MediaApi } {
     time[0]
 }
 
-fn Player.close(mut p: Player) needs { MediaApi } {
+fn Player.close(mut p: Player) needs { MediaApi, Win } {
+    if std.os.target() is .Windows { p.windows.close(); p.id = 0; return }
     let .Some(g) = p.gst else { return }
     if p.play != 0 {
         // Going to NULL stops streaming threads before we release their input.
@@ -36,8 +38,13 @@ fn Player.close(mut p: Player) needs { MediaApi } {
     p = Player { checked: true, gst: .Some(g) }
 }
 
-fn Player.open(mut p: Player, id: u64, data: [u8], video: bool) -> bool needs { MediaApi } {
+fn Player.open(mut p: Player, id: u64, data: [u8], video: bool) -> bool needs { MediaApi, Win } {
     p.close()
+    if std.os.target() is .Windows {
+        if !p.windows.reader.open(data, video) { p.close(); return false }
+        p.id = id
+        return true
+    }
     if !(std.os.target() is .Linux) { return false }
     if data.is_empty() { return false }
     if !p.checked {
@@ -79,16 +86,18 @@ priv fn Player.configure(mut p: Player, g: Gst, data: [u8], video: bool) -> bool
     p.bus != 0 && MediaApi.state(g.state, p.play, GST_PAUSED) != 0
 }
 
-fn Player.matches(p: Player, id: u64) -> bool { p.play != 0 && p.id == id }
+fn Player.matches(p: Player, id: u64) -> bool { (p.play != 0 || p.windows.reader.handle != 0) && p.id == id }
 
-fn Player.play(mut p: Player, on: bool) needs { MediaApi } {
+fn Player.play(mut p: Player, on: bool) needs { MediaApi, Win } {
+    if std.os.target() is .Windows { p.windows.play(on); return }
     let .Some(g) = p.gst else { return }
     p.on = on
     if on && p.state == ENDED { p.seek(0, true) }
     let _ = MediaApi.state(g.state, p.play, if on { GST_PLAYING } else { GST_PAUSED })
 }
 
-fn Player.seek(mut p: Player, at: i64, exact: bool) needs { MediaApi } {
+fn Player.seek(mut p: Player, at: i64, exact: bool) needs { MediaApi, Win } {
+    if std.os.target() is .Windows { p.windows.seek(at); return }
     let .Some(g) = p.gst else { return }
     if p.state == LOADING { p.wanted = at; return }
     p.wanted = -1
@@ -98,12 +107,14 @@ fn Player.seek(mut p: Player, at: i64, exact: bool) needs { MediaApi } {
     let _ = MediaApi.seek(g.seek, p.play, p.rate, GST_TIME, if exact { 3 } else { 5 }, 1, at, 0, -1)
 }
 
-fn Player.speed(mut p: Player, thousandths: i32) needs { MediaApi } {
+fn Player.speed(mut p: Player, thousandths: i32) needs { MediaApi, Win } {
+    if std.os.target() is .Windows { p.windows.rate = std.num.clamp(thousandths.to_i64(), 500, 2000); return }
     p.rate = thousandths.to_f64() / 1000.0
     if p.state != ENDED { let at = p.pos; p.seek(at, true) }
 }
 
-fn Player.volume(p: Player, thousandths: i32, muted: bool) needs { MediaApi } {
+fn Player.volume(mut p: Player, thousandths: i32, muted: bool) needs { MediaApi } {
+    if std.os.target() is .Windows { p.windows.volume = if muted { 0 } else { std.num.clamp(thousandths, 0, 1000) }; return }
     let .Some(g) = p.gst else { return }
     // G_TYPE_DOUBLE and G_TYPE_BOOLEAN.
     MediaApi.set(g.set, p.play, c"volume", Value { kind: 60, data: (thousandths.to_f64() / 1000.0).to_bits() })
@@ -141,7 +152,7 @@ priv fn Player.failed(mut p: Player, g: Gst) needs { MediaApi } {
     let _ = MediaApi.state(g.state, p.play, GST_NULL)
 }
 
-priv fn Player.poll(mut p: Player, g: Gst) needs { MediaApi } {
+priv fn Player.poll(mut p: Player, g: Gst) needs { MediaApi, Win } {
     // Filter for EOS and ERROR together: polling for one discards the other.
     let ended = false
     loop {
@@ -175,7 +186,8 @@ priv fn Player.poll(mut p: Player, g: Gst) needs { MediaApi } {
     if p.state == ENDED && p.len > 0 { p.pos = p.len }
 }
 
-fn Player.look(mut p: Player, id: u64) -> Playback needs { MediaApi } {
+fn Player.look(mut p: Player, id: u64) -> Playback needs { MediaApi, Win } {
+    if std.os.target() is .Windows { return if p.matches(id) { p.windows.look() } else { Playback { state: FAILED } } }
     if !(std.os.target() is .Linux) { return Playback { state: FAILED } }
     let .Some(g) = p.gst else { return Playback { state: FAILED } }
     if !p.matches(id) { return Playback { state: FAILED } }
