@@ -1,0 +1,63 @@
+/// Connects decoder callbacks on foreign threads to the application's I/O worker.
+/// No path, address or login crosses the boundary. Answer every request, including on shutdown.
+namespace nako.platform
+
+pub linear struct MediaRead { pub key: u64, pub at: u64, pub count: u64, back: std.sync.Sink<Vec<u8>> }
+
+/// Send exactly the requested bytes, or an empty vector on failure.
+pub fn MediaRead.answer(move read: MediaRead, move bytes: Vec<u8>) {
+    let MediaRead { back, .. } = move read
+    let _ = back.send(move bytes)
+    std.sync.Sink.release(move back)
+}
+
+linear struct Pipe { inbox: std.sync.Sink<MediaRead> }
+
+pub fn media_pipe(asks: std.sync.Channel<MediaRead>) -> u64 {
+    match move std.hot.try_box_new_shared_with_key(Pipe { inbox: asks.sink() }, std.hot.box_key<Pipe>()) {
+        .Ok(key) => key,
+        .Err(p) => { let Pipe { inbox } = move p; std.sync.Sink.release(move inbox); 0 },
+    }
+}
+
+/// Retire the key after closing the player. A callback in flight owns its own sender.
+pub fn close_pipe(key: u64) {
+    loop {
+        match move std.hot.try_box_lease(key, std.hot.box_key<Pipe>()) {
+            .Claimed((lease, p)) => {
+                std.hot.box_retire(move lease)
+                let Pipe { inbox } = move p
+                std.sync.Sink.release(move inbox)
+                return
+            },
+            .Busy => (), .Invalid => return,
+        }
+    }
+}
+
+pub const MEDIA_BLOCK: u64 = 524_288
+
+pub fn read_at(key: u64, at: u64, count: u64) -> Vec<u8> {
+    if count == 0 || count > MEDIA_BLOCK { return [] }
+    loop {
+        match move std.hot.try_box_lease(key, std.hot.box_key<Pipe>()) {
+            .Claimed((lease, p)) => {
+                let sink = p.inbox.share()
+                std.hot.box_restore(move lease, move p)
+                defer std.sync.Sink.release(move sink)
+                let out: std.sync.Channel<Vec<u8>> = std.sync.Channel.new(1)
+                defer std.sync.Channel.release(move out)
+                match move sink.send(MediaRead { key, at, count, back: out.sink() }) {
+                    .Ok(_) => {
+                        let .Ok(bytes) = out.recv_timeout(30_000_000_000) else { return [] }
+                        return if bytes.len() == count { bytes } else { [] }
+                    },
+                    .Err(.Full { item }) => MediaRead.answer(move item, []),
+                    .Err(.Closed { item }) => MediaRead.answer(move item, []),
+                }
+                return []
+            },
+            .Busy => (), .Invalid => return [],
+        }
+    }
+}

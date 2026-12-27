@@ -1,0 +1,92 @@
+/// Read-only Win64 IStream for Media Foundation. The byte source stays with the app;
+/// the COM object holds only its opaque key and a seek cursor. Offsets in bytes:
+/// vtable pointer, SRWLOCK, references, key, length, position, then the 14 vtable slots.
+namespace nako.platform
+
+fn movie_stream(key: u64, size: u64) -> u64 needs { Win, MediaApi } {
+    let p = Win.alloc(20, 8)
+    if p == 0 { return 0 }
+    let no = MediaApi.stream_no().raw()
+    let words = [p + 48, 0, 1, key, size, 0, MediaApi.stream_query().raw(), MediaApi.stream_add().raw(), MediaApi.stream_drop_ref().raw(),
+        MediaApi.stream_read().raw(), no, MediaApi.stream_seek().raw(), no, no, no, no, no, no, MediaApi.stream_stat().raw(), no]
+    let _ = Win.write_word(p, words, 160)
+    p
+}
+
+priv fn references(p: u64, more: bool) -> u32 needs { MediaApi, Win } {
+    MediaApi.stream_lock(p + 8)
+    let n = word(p + 16)
+    let next = if more { n + 1 } else { n - 1 }
+    let _ = Win.write_word(p + 16, [next], 8)
+    MediaApi.stream_unlock(p + 8)
+    if next == 0 { Win.free(p) }
+    next.to_u32()
+}
+
+@target(os: "windows") @c_fn("platform_media_query")
+pub fn stream_query(p: u64, iid: u64, out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Win, MediaApi } {
+        if out == 0 { return -2147467261 }
+        let a = word(iid); let b = word(iid + 8)
+        // IUnknown, IStream, ISequentialStream.
+        let ok = ((a == 0 || a == 12) && b == 0x46000000000000c0) || (a == 0x11ce2a1c0c733a30 && b == 0x3d774400aa00e5ad)
+        let _ = Win.write_word(out, [if ok { p } else { 0 }], 8)
+        if !ok { return -2147467262 }
+        let _ = references(p, true)
+        0
+    } }
+}
+
+@target(os: "windows") @c_fn("platform_media_add")
+pub fn stream_add(p: u64) -> u32 { provide { std.Unsafe } { provide { Win, MediaApi } { references(p, true) } } }
+@target(os: "windows") @c_fn("platform_media_drop")
+pub fn stream_drop(p: u64) -> u32 { provide { std.Unsafe } { provide { Win, MediaApi } { references(p, false) } } }
+@target(os: "windows") @c_fn("platform_media_no")
+pub fn stream_no(_p: u64) -> i32 { -2147467263 } // E_NOTIMPL. Win64 passes unused arguments in registers or caller-owned stack space.
+
+@target(os: "windows") @c_fn("platform_media_stat")
+pub fn stream_stat(p: u64, out: u64, _flags: u32) -> i32 {
+    provide { std.Unsafe } { provide { Win, MediaApi } {
+        if out == 0 { return -2147467261 }
+        // STATSTG: type STGTY_STREAM, size, STGM_READ. No file name.
+        let info: [u64; 10] = [0, 2, word(p + 32), 0, 0, 0, 0, 0, 0, 0]
+        let _ = Win.write_word(out, info, 80)
+        0
+    } }
+}
+
+@target(os: "windows") @c_fn("platform_media_move")
+pub fn stream_move(p: u64, by: i64, origin: u32, out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Win, MediaApi } {
+        MediaApi.stream_lock(p + 8)
+        defer MediaApi.stream_unlock(p + 8)
+        let base = match origin { 0 => 0, 1 => word(p + 40), 2 => word(p + 32), _ => return -2147287039 }
+        if by < 0 - base.to_i64() || by > std.i64.MAX - base.to_i64() { return -2147287039 }
+        let at = (base.to_i64() + by).to_u64()
+        let _ = Win.write_word(p + 40, [at], 8)
+        if out != 0 { let _ = Win.write_word(out, [at], 8) }
+        0
+    } }
+}
+
+@target(os: "windows") @c_fn("platform_media_read")
+pub fn stream_read(p: u64, dst: u64, want: u32, out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Win, MediaApi } {
+        MediaApi.stream_lock(p + 8)
+        defer MediaApi.stream_unlock(p + 8)
+        let at = word(p + 40); let size = word(p + 32)
+        let got = 0u64
+        if out != 0 { let _ = Win.write_word(out, [got], 4) }
+        if dst == 0 && want != 0 { return -2147467261 }
+        while got < want.to_u64() && at + got < size {
+            let n = std.num.min(MEDIA_BLOCK, std.num.min(want.to_u64() - got, size - at - got))
+            let bytes = read_at(word(p + 24), at + got, n)
+            if bytes.len() != n { return -2147287010 }
+            let _ = Win.copy_in(dst + got, bytes.view_of(), n)
+            got += n
+        }
+        let _ = Win.write_word(p + 40, [at + got], 8)
+        if out != 0 { let _ = Win.write_word(out, [got], 4) }
+        if got == want.to_u64() { 0 } else { 1 }
+    } }
+}

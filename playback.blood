@@ -38,15 +38,15 @@ fn Player.close(mut p: Player) needs { MediaApi, Win } {
     p = Player { checked: true, gst: .Some(g) }
 }
 
-fn Player.open(mut p: Player, id: u64, data: [u8], video: bool) -> bool needs { MediaApi, Win } {
+fn Player.open(mut p: Player, id: u64, data: [u8], video: bool, pipe: u64 = 0, size: u64 = 0) -> bool needs { MediaApi, Win } {
     p.close()
     if std.os.target() is .Windows {
-        if !p.windows.reader.open(data, video) { p.close(); return false }
+        if !p.windows.reader.open(data, video, pipe, size) { p.close(); return false }
         p.id = id
         return true
     }
     if !(std.os.target() is .Linux) { return false }
-    if data.is_empty() { return false }
+    if pipe == 0 && data.is_empty() { return false }
     if !p.checked {
         p.checked = true
         p.gst = (try load_gst()).ok()
@@ -56,11 +56,11 @@ fn Player.open(mut p: Player, id: u64, data: [u8], video: bool) -> bool needs { 
     p.since = seconds()
     p.play = MediaApi.make(g.make, c"playbin", 0)
     if p.play == 0 { return false }
-    if !p.configure(g, data, video) { p.close(); return false }
+    if !p.configure(g, data, video, pipe, size) { p.close(); return false }
     true
 }
 
-priv fn Player.configure(mut p: Player, g: Gst, data: [u8], video: bool) -> bool needs { MediaApi } {
+priv fn Player.configure(mut p: Player, g: Gst, data: [u8], video: bool, pipe: u64, size: u64) -> bool needs { MediaApi } {
     // Non-variadic GObject properties. Read the playbin-specific flags type before setting
     // just audio, software volume and optionally video. No subtitles or disk buffering.
     let flags = Value { kind: 0 }
@@ -79,7 +79,7 @@ priv fn Player.configure(mut p: Player, g: Gst, data: [u8], video: bool) -> bool
         MediaApi.set(g.set, p.play, c"video-sink", Value { kind: element, data: bin })
         if p.out == 0 { return false }
     }
-    let .Ok(key) = std.hot.try_box_new_shared(MediaSource { api: g.input, data: data.to_vec() }) else { return false }
+    let .Ok(key) = std.hot.try_box_new_shared(MediaSource { api: g.input, data: data.to_vec(), pipe, size: if pipe == 0 { data.len() } else { size } }) else { return false }
     p.key = key
     if MediaApi.connect(g.connect, p.play, c"source-setup", MediaApi.setup().raw(), key, 0, 0) == 0 { return false }
     p.bus = MediaApi.pointer(g.bus, p.play)

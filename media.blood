@@ -1,4 +1,4 @@
-/// One player and one independent H.264 decoder. All input is in memory.
+/// One player and one independent H.264 decoder. Input is bytes or a seekable byte source.
 namespace nako.platform
 
 pub struct Picture { pub w: u32, pub h: u32, pub rgba: Vec<u8> }
@@ -10,6 +10,7 @@ pub struct Playback {
 /// Opening replaces the previous player. Later controls for its old id do nothing.
 pub shareable service Media {
     fn open(id: u64, data: [u8], video: bool) -> bool;
+    fn open_movie(id: u64, key: u64, size: u64) -> bool;
     fn close(id: u64);
     fn play(id: u64, on: bool);
     fn seek(id: u64, at_ns: i64, exact: bool);
@@ -30,6 +31,9 @@ pub layer Media.Live: Media needs { MediaApi, Win } {
     defer close_media(player, decoder)
 
     fn open(id: u64, data: [u8], video: bool) -> bool { player.with { mut p => p.open(id, data, video) } }
+    fn open_movie(id: u64, key: u64, size: u64) -> bool {
+        key != 0 && size > 0 && size <= std.i64.MAX.to_u64() && player.with({ mut p => p.open(id, [], true, key, size) })
+    }
     fn close(id: u64) { player.with { mut p => if p.matches(id) { p.close() } } }
     fn play(id: u64, on: bool) { player.with { mut p => if p.matches(id) { p.play(on) } } }
     fn seek(id: u64, at_ns: i64, exact: bool) { player.with { mut p => if p.matches(id) { p.seek(at_ns, exact) } } }
