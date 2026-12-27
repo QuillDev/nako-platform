@@ -1,0 +1,31 @@
+/// Asynchronous host requests. A ticket is local to a single foreground operation.
+namespace nako.platform
+
+@derive(std.Json)
+priv struct DeviceRequest { device: str, ticket: i64 }
+@derive(std.Json)
+priv struct RadioReply { bluetooth: str, ticket: i64 }
+
+@derive(Copy, Eq)
+pub enum BluetoothStatus { Unsupported, Restricted, Off, On }
+
+pub fn bluetooth_request(ticket: i64) -> str {
+    std.json.encode(DeviceRequest { device: "bluetooth.status", ticket })
+}
+
+pub fn qr_request(ticket: i64) -> str {
+    std.json.encode(DeviceRequest { device: "camera.qr", ticket })
+}
+
+/// Never interpret missing or unknown status as permission to use a radio.
+pub fn bluetooth_reply(bytes: [u8]) -> Option<(i64, BluetoothStatus)> {
+    let reply = std.json.decode<RadioReply>(std.bytes.to_str(bytes) ?? return .None) ?? return .None
+    let status = match reply.bluetooth {
+        "ON" => BluetoothStatus.On,
+        "OFF" => BluetoothStatus.Off,
+        "RESTRICTED" => BluetoothStatus.Restricted,
+        "UNSUPPORTED" => BluetoothStatus.Unsupported,
+        _ => return .None
+    }
+    .Some((reply.ticket, status))
+}
