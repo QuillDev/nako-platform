@@ -3,6 +3,7 @@ package moe.quill.platform;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.Choreographer;
 import android.view.SurfaceView;
 
 import androidx.media3.common.AudioAttributes;
@@ -67,6 +68,9 @@ public final class StreamHost {
 
     public interface Answer { void found(Found found); void failed(int reason); }
 
+    /** Captions the app draws over the video itself. Times are from the start of the whole video. */
+    public interface Drawn { void at(long positionMs); void close(); }
+
     /** The app's side: addresses, sign-in and sessions. Every answer comes back on the main thread. */
     public interface App {
         DataSource.Factory data();
@@ -74,6 +78,11 @@ public final class StreamHost {
         Runnable resolve(String source, long positionMs, Answer answer);
         /** WebVTT timed from the start of the whole video, or null when there is none. Returns what cancels it. */
         Runnable captions(String source, String track, Consumer<byte[]> answer);
+        /** Answers with captions the app draws itself, or null to show the plain ones. Returns what cancels it. */
+        default Runnable styled(String source, String track, Consumer<Drawn> answer) {
+            answer.accept(null);
+            return () -> {};
+        }
         /** How many milliseconds to wait before starting over, or -1 to give up. */
         long retry(Problem problem);
         String explain(Problem problem);
@@ -147,6 +156,8 @@ public final class StreamHost {
         private Found found;
         private ExoPlayer player;
         private Subtitle cues;
+        private Drawn drawn;
+        private final Choreographer.FrameCallback frame = this::drawFrame;
         private final Runnable tick = this::report;
         private final Runnable again = this::load;
 
@@ -253,8 +264,35 @@ public final class StreamHost {
             if (captionLookup != null) captionLookup.run();
             captionLookup = null;
             cues = null;
+            stopDrawing();
             report();
             if (track == null) return;
+            captionLookup = app.styled(source, track, got -> {
+                if (now != captionTurn || !active) {
+                    if (got != null) got.close();
+                } else if (got == null) {
+                    main.post(() -> { if (now == captionTurn && active) loadPlainCaptions(now); });
+                } else {
+                    drawn = got;
+                    drawFrame(0);
+                }
+            });
+        }
+
+        private void drawFrame(long at) {
+            Choreographer.getInstance().removeFrameCallback(frame);
+            if (drawn == null) return;
+            drawn.at(player == null ? position : found.offsetMs + player.getCurrentPosition());
+            if (player != null && player.isPlaying()) Choreographer.getInstance().postFrameCallback(frame);
+        }
+
+        private void stopDrawing() {
+            Choreographer.getInstance().removeFrameCallback(frame);
+            if (drawn != null) drawn.close();
+            drawn = null;
+        }
+
+        private void loadPlainCaptions(int now) {
             captionLookup = app.captions(source, track, bytes -> {
                 if (bytes == null || now != captionTurn) return;
                 PARSER.execute(() -> {
@@ -323,6 +361,7 @@ public final class StreamHost {
                     "buffering", active && !ended && !ready, "caption", caption(),
                     "duration", timed ? (player.getDuration() + found.offsetMs) / 1000.0 : null);
             if (player != null && player.isPlaying()) main.postDelayed(tick, 250);
+            drawFrame(0);
         }
 
         private String caption() {
@@ -375,6 +414,7 @@ public final class StreamHost {
             captionTurn++;
             if (captionLookup != null) captionLookup.run();
             captionLookup = null;
+            stopDrawing();
             detach();
         }
     }

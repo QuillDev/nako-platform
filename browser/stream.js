@@ -32,7 +32,7 @@ class Player {
     const video = document.createElement('video')
     Object.assign(video, { playsInline: true, crossOrigin: 'anonymous', preload: 'auto', volume: this.state.volume, muted: this.state.volume === 0, defaultPlaybackRate: this.state.rate })
     this.options.surface.prepend(video)
-    const run = { video, off: new AbortController(), offset: 0, found: null, hls: null, track: null, native: false }
+    const run = { video, off: new AbortController(), offset: 0, found: null, hls: null, track: null, styled: null, native: false }
     this.run = run
     this.listen(run)
     this.emit({ buffering: true, playing: this.state.playing, ended: false, error: '', caption: '', fullscreen: document.fullscreenElement !== null })
@@ -114,7 +114,7 @@ class Player {
     on(video, 'webkitbeginfullscreen webkitendfullscreen', event => {
       run.native = event.type === 'webkitbeginfullscreen'
       this.emit({ fullscreen: run.native })
-      this.sayCaption(run)
+      this.showCaptions(run)
     })
     on(document, 'fullscreenchange', () => this.emit({ fullscreen: document.fullscreenElement !== null }))
     on(document, 'visibilitychange', () => {
@@ -157,8 +157,21 @@ class Player {
 
   showCaptions(run) {
     if (run.track) { run.track.track.mode = 'disabled'; run.track.remove(); run.track = null; this.emit({ caption: '' }) }
+    run.styled?.abort()
+    run.styled = null
     const { track, source } = this.state
     if (track == null) return
+    // The system's own full screen covers anything the app draws.
+    if (!this.options.styled || run.native) { this.showPlain(run, track); return }
+    const styled = new AbortController()
+    run.styled = styled
+    this.options.styled({ source, track, offset: run.offset, video: run.video, signal: styled.signal }).catch(() => false).then(drawn => {
+      if (!drawn && !styled.signal.aborted) this.showPlain(run, track)
+    })
+  }
+
+  showPlain(run, track) {
+    const { source } = this.state
     const element = document.createElement('track')
     element.kind = 'captions'
     element.src = this.options.captions?.({ source, track, offset: run.offset }) ?? track
@@ -188,6 +201,7 @@ class Player {
     this.run = null
     if (!run) return
     run.off.abort()
+    run.styled?.abort()
     run.hls?.destroy()
     run.found?.release?.()
     run.video.pause(); run.video.removeAttribute('src'); run.video.load(); run.video.remove()
@@ -201,10 +215,12 @@ class Player {
  *   `offset` is where the stream starts in the whole video. `config(Hls)` adds hls.js settings, such as loaders.
  * - `hls()` loads hls.js. Without it only browsers that play HLS themselves can.
  * - `captions({ source, track, offset })` gives a WebVTT address.
+ * - `styled({ source, track, offset, video, signal })` draws captions over the video itself until `signal` aborts.
+ *   It resolves to false when it can't, and the plain ones are shown instead.
  * - `recover(problem)` returns true to start over, or the words to show.
  */
-export function streamHost({ event, resolve, hls, captions, recover, surface = document.body }) {
-  const options = { resolve, hls, captions, recover, surface }
+export function streamHost({ event, resolve, hls, captions, styled, recover, surface = document.body }) {
+  const options = { resolve, hls, captions, styled, recover, surface }
   const emit = status => event(JSON.stringify(status))
   let player = null, current = null
   function replace(id, next) { player?.stop(); current = id; player = next; player?.start() }
