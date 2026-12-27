@@ -24,7 +24,7 @@ pub shareable service Media {
     fn video_picture() -> Option<Picture>;
 }
 
-pub layer Media.Live: Media needs { MediaApi } {
+pub layer Media.Live: Media needs { MediaApi, Win } {
     let player: std.sync.Mutex<Player> = std.sync.Mutex.new(Player {})
     let decoder: std.sync.Mutex<Decoder> = std.sync.Mutex.new(Decoder {})
     defer close_media(player, decoder)
@@ -43,7 +43,7 @@ pub layer Media.Live: Media needs { MediaApi } {
     fn video_picture() -> Option<Picture> { decoder.with { mut d => d.picture() } }
 }
 
-priv fn close_media(player: std.sync.Mutex<Player>, decoder: std.sync.Mutex<Decoder>) needs { MediaApi } {
+priv fn close_media(player: std.sync.Mutex<Player>, decoder: std.sync.Mutex<Decoder>) needs { MediaApi, Win } {
     player.with { mut p => p.close() }
     decoder.with { mut d => d.close() }
 }

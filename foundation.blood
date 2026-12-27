@@ -1,0 +1,205 @@
+/// Media Foundation's synchronous source reader, fed only from an in-memory stream.
+namespace nako.platform
+
+priv const MAX_TIME: u64 = 92_233_720_368_547_758 // 100 ns ticks that fit in signed nanoseconds
+const VIDEO_STREAM: u32 = 0xfffffffc
+const AUDIO_STREAM: u32 = 0xfffffffd
+priv const ATTRIBUTES: [u32; 4] = [0x2cd2d921, 0x44a7c447, 0xda4a3ca1, 0xe347c2bf]
+priv const CONTENT_TYPE: [u32; 4] = [0xfc358289, 0x460c3cb6, 0x68b624a4, 0x5a376012]
+priv const PROCESS_VIDEO: [u32; 4] = [0xfb394f3d, 0x42eeccf1, 0xb8f9b3bb, 0x1d68d545]
+priv const MAJOR_TYPE: [u32; 4] = [0x48eba18e, 0x4687f8c9, 0x740a11bf, 0x8f6af9c9]
+priv const SUBTYPE: [u32; 4] = [0xf7e34c9a, 0x471442e8, 0x29cb4bb7, 0xe5352cd7]
+priv const DURATION: [u32; 4] = [0x6c990d33, 0x477abb8e, 0x5d0d9885, 0x8ad8fc96]
+priv const FRAME_SIZE: [u32; 4] = [0x1652c33d, 0x4012d6b2, 0x037234b8, 0x7da34908]
+priv const STRIDE: [u32; 4] = [0x644b4e48, 0x45161e02, 0x1cc0ebb0, 0xc69ad4a9]
+priv const SAMPLE_RATE: [u32; 4] = [0x5faeeae7, 0x4c310290, 0x34c58a9e, 0xba9d8df6]
+priv const CHANNELS: [u32; 4] = [0x37e48bf5, 0x4c5b645e, 0xa9adde89, 0x6a699be2]
+priv const BITS: [u32; 4] = [0xf2deb57f, 0x476440fa, 0x4fed33aa, 0x69f61f2d]
+
+/// COM vtable slot including IUnknown's first three methods on Win64.
+priv fn method(obj: u64, slot: u64) -> u64 needs { MediaApi } { word(word(obj) + 8 * slot) }
+priv fn release(obj: u64) needs { MediaApi } { if obj != 0 { let _ = MediaApi.finish(method(obj, 2), obj) } }
+
+struct Reader {
+    core: u64 = 0, library: u64 = 0, cookie: u64 = 0, shutdown: u64 = 0
+    handle: u64 = 0, len: i64 = -1
+    width: u64 = 0, height: u64 = 0, stride: i64 = 0
+    hz: u64 = 0, channels: u64 = 0
+}
+
+fn Reader.close(mut r: Reader) needs { MediaApi } {
+    release(r.handle)
+    if r.shutdown != 0 { let _ = MediaApi.shutdown(r.shutdown) }
+    if r.cookie != 0 { let _ = MediaApi.leave(r.cookie) }
+    if r.library != 0 { let _ = MediaApi.unload(r.library) }
+    if r.core != 0 { let _ = MediaApi.unload(r.core) }
+    r = Reader {}
+}
+
+priv fn number(kind: u64, key: [u32]) -> u32 needs { MediaApi } {
+    let out = [0u32]
+    if MediaApi.number(method(kind, 7), kind, key, mut out) < 0 { 0 } else { out[0] }
+}
+
+priv fn Reader.format(mut r: Reader, stream: u32) -> bool needs { MediaApi } {
+    let kind = [0u64]
+    if MediaApi.get_type(method(r.handle, 6), r.handle, stream, mut kind) < 0 { return false }
+    defer release(kind[0])
+    if stream == AUDIO_STREAM {
+        let hz = number(kind[0], SAMPLE_RATE)
+        let channels = number(kind[0], CHANNELS)
+        if number(kind[0], BITS) != 16 || channels < 1 || channels > 8 || hz < 8000 || hz > 192000 { return false }
+        r.hz = hz.to_u64(); r.channels = channels.to_u64()
+        return true
+    }
+    let size = [0u64]
+    if MediaApi.size(method(kind[0], 8), kind[0], FRAME_SIZE, mut size) < 0 { return false }
+    let w = size[0] >> 32
+    let h = size[0] & 0xffffffff
+    if w == 0 || h == 0 || w > 4096 || h > 4096 { return false }
+    let stride = number(kind[0], STRIDE).to_i32().to_i64()
+    r.width = w; r.height = h
+    // RGB32 is bottom up unless the decoder specifies a positive stride.
+    r.stride = if stride == 0 { -(w * 4).to_i64() } else { stride }
+    true
+}
+
+priv fn media_guid(code: u32) -> [u32; 4] { [code, 0x00100000, 0xaa000080, 0x719b3800] }
+
+priv fn Reader.select(mut r: Reader, make: u64, stream: u32) -> bool needs { MediaApi } {
+    let kind = [0u64]
+    if MediaApi.media_type(make, mut kind) < 0 { return false }
+    defer release(kind[0])
+    let video = stream == VIDEO_STREAM
+    // MFMediaType_Video / Audio and MFVideoFormat_RGB32 / MFAudioFormat_PCM.
+    let set = method(kind[0], 24)
+    if MediaApi.set_guid(set, kind[0], MAJOR_TYPE, media_guid(if video { 0x73646976 } else { 0x73647561 })) < 0 ||
+        MediaApi.set_guid(set, kind[0], SUBTYPE, media_guid(if video { 22 } else { 1 })) < 0 ||
+        MediaApi.set_type(method(r.handle, 7), r.handle, stream, 0, kind[0]) < 0 ||
+        !r.format(stream) { return false }
+    MediaApi.select(method(r.handle, 4), r.handle, stream, 1) >= 0
+}
+
+// Don't send a truncated MP4 or a playlist to the synchronous resolver.
+// A self-contained MP4/MOV needs both the movie metadata and media data.
+priv fn movie(data: [u8]) -> bool {
+    let at = 0u64; let moov = false; let mdat = false
+    while at + 8 <= data.len() {
+        let size = std.bytes.load_u32_be(data, at).to_u64()
+        let kind = data[at + 4..at + 8]
+        if size == 0 { size = data.len() - at }
+        if size == 1 {
+            if at + 16 > data.len() { return false }
+            size = std.bytes.load_u64_be(data, at + 8)
+            if size < 16 { return false }
+        }
+        if size < 8 || size > data.len() - at { return false }
+        if std.bytes.eq(kind, std.bytes.of_str("moov")) { moov = true }
+        if std.bytes.eq(kind, std.bytes.of_str("mdat")) { mdat = true }
+        if moov && mdat { return true }
+        at += size
+    }
+    false
+}
+
+// A memory stream has no file name for the Windows source resolver. Give it
+// the MP4 handler's MIME type, not the path or URL the bytes came from.
+priv fn mark_mp4(stream: u64) needs { MediaApi } {
+    let attrs = [0u64]
+    if MediaApi.interface_of(method(stream, 0), stream, ATTRIBUTES, mut attrs) < 0 { return }
+    defer release(attrs[0])
+    let _ = MediaApi.set_string(method(attrs[0], 25), attrs[0], CONTENT_TYPE, wide("video/mp4"))
+}
+
+fn Reader.open(mut r: Reader, data: [u8], video: bool) -> bool needs { MediaApi } {
+    if data.len() < 12 || data.len() > 0xffffffff { return false }
+    let mp4 = video || std.bytes.eq(data[4..8], std.bytes.of_str("ftyp"))
+    if mp4 && !movie(data) { return false }
+    // System32 only. Windows N without the Media Feature Pack can still run the app.
+    r.core = MediaApi.library(c"mfplat.dll", 0, 0x800)
+    r.library = MediaApi.library(c"mfreadwrite.dll", 0, 0x800)
+    if r.core == 0 || r.library == 0 { return false }
+    let start = MediaApi.address(r.core, c"MFStartup")
+    let stop = MediaApi.address(r.core, c"MFShutdown")
+    let wrap = MediaApi.address(r.core, c"MFCreateMFByteStreamOnStream")
+    let attrs = MediaApi.address(r.core, c"MFCreateAttributes")
+    let make = MediaApi.address(r.core, c"MFCreateMediaType")
+    let read = MediaApi.address(r.library, c"MFCreateSourceReaderFromByteStream")
+    if start == 0 || stop == 0 || wrap == 0 || attrs == 0 || make == 0 || read == 0 { return false }
+    let cookie = [0u64]
+    if MediaApi.join(mut cookie) < 0 { return false }
+    r.cookie = cookie[0]
+    if MediaApi.startup(start, 0x20070, 1) < 0 { return false }
+    r.shutdown = stop
+    let input = MediaApi.memory(data, data.len().to_u32())
+    if input == 0 { return false }
+    defer release(input)
+    let stream = [0u64]
+    if MediaApi.stream_on(wrap, input, mut stream) < 0 { return false }
+    defer release(stream[0])
+    if mp4 { mark_mp4(stream[0]) }
+    let options = [0u64]
+    if MediaApi.attributes(attrs, mut options, 1) < 0 { return false }
+    defer release(options[0])
+    if video && MediaApi.set_number(method(options[0], 21), options[0], PROCESS_VIDEO, 1) < 0 { return false }
+    let reader = [0u64]
+    if MediaApi.reader(read, stream[0], options[0], mut reader) < 0 { return false }
+    r.handle = reader[0]
+    if MediaApi.select(method(r.handle, 4), r.handle, 0xfffffffe, 0) < 0 { return false }
+    if video && !r.select(make, VIDEO_STREAM) { return false }
+    if !r.select(make, AUDIO_STREAM) { if !video { return false }; r.hz = 0 }
+    // MF_PD_DURATION is a VT_UI8 PROPVARIANT in 100 ns units.
+    let duration = [0u64; 3]
+    if MediaApi.presentation(method(r.handle, 12), r.handle, 0xffffffff, DURATION, mut duration) >= 0 && duration[0] & 0xffff == 21 && duration[1] <= MAX_TIME {
+        r.len = duration[1].to_i64() * 100
+    }
+    true
+}
+
+fn Reader.seek(r: Reader, ns: i64) -> bool needs { MediaApi } {
+    // GUID_NULL, VT_I8: source reader times are in 100 ns units.
+    MediaApi.position(method(r.handle, 8), r.handle, [0u32; 4], [20u64, ns.to_u64() / 100, 0]) >= 0
+}
+
+/// Keep at most one future sample per selected stream, including across polls.
+@derive(Copy)
+struct Track { stream: u32, sample: u64 = 0, at: i64 = 0, duration: i64 = 0, ended: bool = false }
+
+fn Track.clear(mut t: Track) needs { MediaApi } {
+    release(t.sample)
+    t.sample = 0
+}
+
+fn Track.read(mut t: Track, mut r: Reader) -> bool needs { MediaApi } {
+    if t.sample != 0 || t.ended { return true }
+    let flags = [0u32]; let at = [0i64]; let sample = [0u64]
+    let hr = MediaApi.sample(method(r.handle, 9), r.handle, t.stream, 0, 0, mut flags, mut at, mut sample)
+    t.sample = sample[0]
+    if hr < 0 || flags[0] & 1 != 0 { return false }
+    if flags[0] & 32 != 0 && !r.format(t.stream) { return false }
+    t.ended = flags[0] & 2 != 0
+    if at[0] > MAX_TIME.to_i64() { return false }
+    t.at = std.num.max(at[0], 0) * 100
+    if t.sample != 0 {
+        let units = [0i64]
+        let hr = MediaApi.duration_of(method(t.sample, 37), t.sample, mut units)
+        t.duration = if hr >= 0 && units[0] > 0 && units[0] <= MAX_TIME.to_i64() { units[0] * 100 } else { 0 }
+    }
+    true
+}
+
+/// IMFSample::ConvertToContiguousBuffer, followed by IMFMediaBuffer::Lock.
+fn Track.take(mut t: Track, limit: u64) -> Option<Vec<u8>> needs { MediaApi } {
+    defer t.clear()
+    let buf = [0u64]
+    if MediaApi.stream_on(method(t.sample, 41), t.sample, mut buf) < 0 { return .None }
+    defer release(buf[0])
+    let mem = [0u64]; let size = [0u32]
+    if MediaApi.lock(method(buf[0], 3), buf[0], mut mem, 0, mut size) < 0 { return .None }
+    defer { let _ = MediaApi.finish(method(buf[0], 4), buf[0]) }
+    let n = size[0].to_u64()
+    if mem[0] == 0 || n == 0 || n > limit { return .None }
+    let bytes = Vec.filled(n, 0u8)
+    let _ = MediaApi.read(mut bytes, mem[0], n)
+    .Some(bytes)
+}
