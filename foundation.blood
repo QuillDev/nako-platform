@@ -1,4 +1,4 @@
-/// Media Foundation's synchronous source reader, fed only from an in-memory stream.
+/// Media Foundation's synchronous source reader, fed only from an app-owned byte stream.
 namespace nako.platform
 
 priv const MAX_TIME: u64 = 92_233_720_368_547_758 // 100 ns ticks that fit in signed nanoseconds
@@ -82,18 +82,23 @@ priv fn Reader.select(mut r: Reader, make: u64, stream: u32) -> bool needs { Med
 
 // Don't send a truncated MP4 or a playlist to the synchronous resolver.
 // A self-contained MP4/MOV needs both the movie metadata and media data.
-priv fn movie(data: [u8]) -> bool {
+priv fn movie(data: [u8], pipe: u64, len: u64) -> bool {
     let at = 0u64; let moov = false; let mdat = false
-    while at + 8 <= data.len() {
-        let size = std.bytes.load_u32_be(data, at).to_u64()
-        let kind = data[at + 4..at + 8]
-        if size == 0 { size = data.len() - at }
+    // Skip large atoms (including mdat before moov) without reading their contents.
+    for _box in 0..4096 {
+        if at + 8 > len { return false }
+        let n = std.num.min(16, len - at)
+        let head = if pipe == 0 { data[at..at + n].to_vec() } else { read_at(pipe, at, n) }
+        if head.len() != n { return false }
+        let size = std.bytes.load_u32_be(head, 0).to_u64()
+        let kind = head[4..8]
+        if size == 0 { size = len - at }
         if size == 1 {
-            if at + 16 > data.len() { return false }
-            size = std.bytes.load_u64_be(data, at + 8)
+            if n < 16 { return false }
+            size = std.bytes.load_u64_be(head, 8)
             if size < 16 { return false }
         }
-        if size < 8 || size > data.len() - at { return false }
+        if size < 8 || size > len - at { return false }
         if std.bytes.eq(kind, std.bytes.of_str("moov")) { moov = true }
         if std.bytes.eq(kind, std.bytes.of_str("mdat")) { mdat = true }
         if moov && mdat { return true }
@@ -111,10 +116,10 @@ priv fn mark_mp4(stream: u64) needs { MediaApi } {
     let _ = MediaApi.set_string(method(attrs[0], 25), attrs[0], CONTENT_TYPE, wide("video/mp4"))
 }
 
-fn Reader.open(mut r: Reader, data: [u8], video: bool) -> bool needs { MediaApi } {
-    if data.len() < 12 || data.len() > 0xffffffff { return false }
+fn Reader.open(mut r: Reader, data: [u8], video: bool, pipe: u64, size: u64) -> bool needs { MediaApi, Win } {
+    if pipe == 0 && (data.len() < 12 || data.len() > 0xffffffff) { return false }
     let mp4 = video || std.bytes.eq(data[4..8], std.bytes.of_str("ftyp"))
-    if mp4 && !movie(data) { return false }
+    if mp4 && !movie(data, pipe, if pipe == 0 { data.len() } else { size }) { return false }
     // System32 only. Windows N without the Media Feature Pack can still run the app.
     r.core = MediaApi.library(c"mfplat.dll", 0, 0x800)
     r.library = MediaApi.library(c"mfreadwrite.dll", 0, 0x800)
@@ -131,7 +136,7 @@ fn Reader.open(mut r: Reader, data: [u8], video: bool) -> bool needs { MediaApi 
     r.cookie = cookie[0]
     if MediaApi.startup(start, 0x20070, 1) < 0 { return false }
     r.shutdown = stop
-    let input = MediaApi.memory(data, data.len().to_u32())
+    let input = if pipe == 0 { MediaApi.memory(data, data.len().to_u32()) } else { movie_stream(pipe, size) }
     if input == 0 { return false }
     defer release(input)
     let stream = [0u64]

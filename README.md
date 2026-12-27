@@ -8,7 +8,7 @@ If you're building a full GUI app with windows, start with [Nako Native](https:/
 
 - **Files, links, and processes** for interacting cleanly with the host OS.
 - **Audio capture and playback** with shared microphone and speaker queues.
-- **In-memory media playback** with Windows Media Foundation or Linux GStreamer. Raw H.264 packet decoding uses libavcodec on Linux.
+- **In-memory and seekable media playback** with Windows Media Foundation or Linux GStreamer. The player reads movies on demand from an application-provided byte source. Raw H.264 packet decoding uses libavcodec on Linux.
 - **System tray menus** for background apps and desktop utilities.
 
 ## Use it
