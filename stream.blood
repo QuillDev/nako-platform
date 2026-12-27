@@ -1,0 +1,53 @@
+/// Streaming video, played by the browser's or phone's own player on its own surface.
+/// Unlike `Media`, no picture ever reaches the app: the player shows behind the window.
+namespace nako.platform
+
+/// Carries JSON to the player. Its events come back through the host as `StreamStatus`.
+pub service Streams { fn send(message: [u8]); }
+
+/// The page supplies this import with `stream.js`.
+pub extern service StreamPage { fn send(message: [u8]) = "nako_stream_send"; }
+pub layer Streams.Browser: Streams needs { StreamPage } { fn send(message: [u8]) { StreamPage.send(message) } }
+
+/// `source` and `track` are the app's own names. Its host turns them into addresses, again whenever the player has to start over.
+@derive(std.Json)
+pub struct StreamOpen { op: str = "open", pub id: u32, pub source: str, pub position: f64 = 0.0, pub playing: bool = true, pub rate: f64 = 1.0, pub volume: f64 = 1.0, pub track: Option<str> = .None }
+
+@derive(std.Json)
+struct StreamOrder { op: str, id: u32 }
+@derive(std.Json)
+struct StreamAmount { op: str, id: u32, value: f64 }
+@derive(std.Json)
+struct StreamTrack { op: str = "captions", id: u32, track: Option<str> }
+
+/// Only what changed is there. Times are seconds from the start of the whole video.
+@derive(std.Json)
+pub struct StreamStatus {
+    pub id: u32
+    pub position: Option<f64> = .None
+    pub duration: Option<f64> = .None
+    pub playing: Option<bool> = .None
+    pub buffering: Option<bool> = .None
+    pub ended: Option<bool> = .None
+    pub fullscreen: Option<bool> = .None
+    pub caption: Option<str> = .None
+    pub error: Option<str> = .None
+}
+
+priv fn order(id: u32, op: str) needs { Streams } { Streams.send(std.bytes.of_str(std.json.encode<StreamOrder>(StreamOrder { op: op.clone(), id }))) }
+priv fn amount(id: u32, op: str, value: f64) needs { Streams } { Streams.send(std.bytes.of_str(std.json.encode<StreamAmount>(StreamAmount { op: op.clone(), id, value }))) }
+
+/// Opening replaces the video before it. Later orders for an older id do nothing.
+pub fn stream_open(what: StreamOpen) needs { Streams } { Streams.send(std.bytes.of_str(std.json.encode<StreamOpen>(what))) }
+/// Lets go of the last video while the next one gets ready.
+pub fn stream_clear(id: u32) needs { Streams } { order(id, "clear") }
+pub fn stream_close(id: u32) needs { Streams } { order(id, "close") }
+pub fn stream_play(id: u32, on: bool) needs { Streams } { order(id, if on { "play" } else { "pause" }) }
+pub fn stream_fullscreen(id: u32) needs { Streams } { order(id, "fullscreen") }
+pub fn stream_seek(id: u32, seconds: f64) needs { Streams } { amount(id, "seek", seconds) }
+pub fn stream_rate(id: u32, rate: f64) needs { Streams } { amount(id, "rate", rate) }
+pub fn stream_volume(id: u32, level: f64) needs { Streams } { amount(id, "volume", level) }
+pub fn stream_captions(id: u32, track: Option<str>) needs { Streams } { Streams.send(std.bytes.of_str(std.json.encode<StreamTrack>(StreamTrack { id, track: track.clone() }))) }
+
+/// Reads one event, or nothing when the message is about something else.
+pub fn stream_status(message: str) -> Option<StreamStatus> { (try std.json.decode<StreamStatus>(message)).ok() }
