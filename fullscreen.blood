@@ -1,0 +1,39 @@
+namespace nako.platform
+
+@repr(C) @derive(Copy)
+struct ScreenRect { left: i32 = 0, top: i32 = 0, right: i32 = 0, bottom: i32 = 0 }
+@repr(C) @derive(Copy)
+struct ScreenInfo { size: u32 = 40, screen: ScreenRect = ScreenRect {}, work: ScreenRect = ScreenRect {}, flags: u32 = 0 }
+
+pub shareable extern service Screen {
+    @target(os: "windows") fn state(@ptr mut state: [u32]) -> i32 = "SHQueryUserNotificationState";
+    @target(os: "windows") fn front() -> u64 = "GetForegroundWindow";
+    @target(os: "windows") fn desktop() -> u64 = "GetDesktopWindow";
+    @target(os: "windows") fn shell() -> u64 = "GetShellWindow";
+    @target(os: "windows") fn zoomed(w: u64) -> i32 = "IsZoomed";
+    @target(os: "windows") fn class(w: u64, @ptr mut name: [u8], cap: i32) -> i32 = "GetClassNameA";
+    @target(os: "windows") fn monitor(w: u64, flags: u32) -> u64 = "MonitorFromWindow";
+    @target(os: "windows") fn bounds(w: u64, mut r: ScreenRect) -> i32 = "GetWindowRect";
+    @target(os: "windows") fn info(monitor: u64, mut info: ScreenInfo) -> i32 = "GetMonitorInfoW";
+    @target(os: "windows") fn style(w: u64, index: i32) -> u32 = "GetWindowLongW";
+}
+
+/// Presentation mode, exclusive fullscreen, or a foreground window covering its monitor.
+pub fn fullscreen() -> bool needs { Screen } {
+    if !(std.os.target() is .Windows) { return false }
+    let state: [u32; 1] = [0]
+    if Screen.state(mut state) == 0 && (state[0] == 3 || state[0] == 4) { return true }
+    // Windows also reports "busy" for ordinary windows. Measure those instead.
+    let front = Screen.front()
+    if front == 0 || front == Screen.desktop() || front == Screen.shell() || Screen.zoomed(front) != 0 { return false }
+    let name: [u8; 64] = [0; 64]
+    let n = Screen.class(front, mut name, 64)
+    let kind = std.text.from_utf8_lossy(name[0..n.to_u64()])
+    if kind == "WorkerW" || kind == "Progman" || kind == "Shell_TrayWnd" { return false }
+    let r = ScreenRect {}
+    let info = ScreenInfo {}
+    if Screen.bounds(front, mut r) == 0 || Screen.info(Screen.monitor(front, 2), mut info) == 0 { return false }
+    let s = info.screen
+    if r.left > s.left || r.top > s.top || r.right < s.right || r.bottom < s.bottom { return false }
+    (r.left == s.left && r.top == s.top && r.right == s.right && r.bottom == s.bottom) || (Screen.style(front, -16) & 0xc0_0000) == 0
+}
