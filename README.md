@@ -11,6 +11,7 @@ If you're building a full GUI app with windows, start with [Nako Native](https:/
 - **Windows user protection** for byte sequences using `protect_user` and `unprotect_user`. Neither function writes files.
 - **Audio capture and playback** with shared microphone and speaker queues.
 - **In-memory and seekable media playback** with Windows Media Foundation or Linux GStreamer. The player reads movies on demand from an application-provided byte source. Raw H.264 packet decoding uses libavcodec on Linux.
+- **Windows video encoding** from even-sized RGBA frames to a silent fixed-rate H.264 MP4 in memory. Open `WindowsEncoder` with `MediaApi`, defer close, add each frame and finish once.
 - **System appearance** for light/dark preferences, and desktop notifications on Linux.
 - **PDF pages** rendered as PNGs on Linux with Ghostscript in a bubblewrap sandbox.
 - **System tray menus** for background apps and desktop utilities.

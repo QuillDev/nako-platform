@@ -1,0 +1,114 @@
+/// A single fixed-rate, in-memory H.264 track without reordered frames.
+namespace nako.platform
+
+struct Mp4 {
+    width: u64, height: u64, fps: u64
+    sps: Vec<u8> = [], pps: Vec<u8> = [], data: Vec<u8> = [], sizes: Vec<u64> = [], keys: Vec<u64> = []
+}
+
+/// Swap Annex B start codes for lengths. Keep parameter sets in the track header.
+fn Mp4.append(mut v: Mp4, bytes: [u8]) {
+    let before = v.data.len()
+    let key = false
+    let from = next_start(bytes, 0)
+    while from < bytes.len() {
+        let next = next_start(bytes, from + 3)
+        let end = next
+        while end > from + 3 && bytes[end - 1] == 0 { end -= 1 }
+        let part = bytes[from + 3..end]
+        from = next
+        if part.len() == 0 { continue }
+        match part[0] & 31 {
+            7 => { v.sps = part.to_vec(); continue }
+            8 => { v.pps = part.to_vec(); continue }
+            9 => continue,
+            5 => key = true,
+            _ => {}
+        }
+        put32(mut v.data, part.len())
+        v.data.push_bytes(part)
+    }
+    v.sizes.push(v.data.len() - before)
+    if key { v.keys.push(v.sizes.len()) }
+}
+
+/// Where the next 00 00 01 begins, or the end.
+fn next_start(b: [u8], from: u64) -> u64 {
+    let i = from
+    while i + 3 <= b.len() {
+        if b[i] == 0 && b[i + 1] == 0 && b[i + 2] == 1 { return i }
+        i += 1
+    }
+    b.len()
+}
+
+fn Mp4.finish(v: Mp4, frames: u64) -> Vec<u8> fails { EncodeError } {
+    if v.sizes.len() != frames || v.sps.len() < 4 || v.sps.len() > 65_535 || v.pps.len() == 0 || v.pps.len() > 65_535 || v.keys.len() == 0 { fail EncodeError {} }
+    v.mp4()
+}
+
+fn put16(mut out: Vec<u8>, n: u64) { out.push_bytes([(n / 256 % 256).to_u8(), (n % 256).to_u8()]) }
+fn put32(mut out: Vec<u8>, n: u64) { put16(mut out, n / 65_536); put16(mut out, n % 65_536) }
+fn ints(list: [u64]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for n in list { put32(mut out, n) }
+    out
+}
+fn atom(kind: [u8], parts: [Vec<u8>]) -> Vec<u8> {
+    let n: u64 = 8
+    for p in parts { n += p.len() }
+    let out: Vec<u8> = []
+    put32(mut out, n)
+    out.push_bytes(kind)
+    for p in parts { out.push_bytes(p) }
+    out
+}
+
+/// One H.264 track at a fixed frame rate, all in one chunk.
+fn Mp4.mp4(v: Mp4) -> Vec<u8> {
+    let n = v.sizes.len()
+    let matrix = ints([65_536, 0, 0, 0, 65_536, 0, 0, 0, 1_073_741_824])
+    let brand: Vec<u8> = b"isom".to_vec()
+    brand.push_bytes(ints([512]))
+    brand.push_bytes(b"isomiso2avc1mp41")
+    let file = atom(b"ftyp", [brand])
+    let first = file.len() + 8
+
+    let config: Vec<u8> = [1, v.sps[1], v.sps[2], v.sps[3], 0xff, 0xe1]
+    put16(mut config, v.sps.len())
+    config.push_bytes(v.sps)
+    config.push(1)
+    put16(mut config, v.pps.len())
+    config.push_bytes(v.pps)
+    let look = ints([0, 1, 0, 0, 0, 0])
+    put16(mut look, v.width)
+    put16(mut look, v.height)
+    look.push_bytes(ints([4_718_592, 4_718_592, 0]))
+    put16(mut look, 1)
+    look.push_bytes([0u8; 32])
+    put16(mut look, 24)
+    put16(mut look, 65_535)
+    let colour: Vec<u8> = b"nclx".to_vec()
+    colour.push_bytes([0, 1, 0, 1, 0, 1, 0])
+
+    let keys = ints([0, v.keys.len()])
+    keys.push_bytes(ints(v.keys))
+    let sizes = ints([0, 0, n])
+    sizes.push_bytes(ints(v.sizes))
+    let tables: Vec<Vec<u8>> = [
+        atom(b"stsd", [ints([0, 1]), atom(b"avc1", [look, atom(b"avcC", [config]), atom(b"colr", [colour])])]),
+        atom(b"stts", [ints([0, 1, n, 1])]), atom(b"stss", [keys]), atom(b"stsc", [ints([0, 1, 1, n, 1])]), atom(b"stsz", [sizes]), atom(b"stco", [ints([0, 1, first])]),
+    ]
+    let handler = ints([0, 0])
+    handler.push_bytes(b"vide")
+    handler.push_bytes([0u8; 12])
+    handler.push_bytes(b"Video\0")
+    let media = atom(b"minf", [atom(b"vmhd", [ints([1, 0, 0])]), atom(b"dinf", [atom(b"dref", [ints([0, 1]), atom(b"url ", [ints([1])])])]), atom(b"stbl", tables)])
+    let track = atom(b"trak", [
+        atom(b"tkhd", [ints([7, 0, 0, 1, 0, n, 0, 0, 0, 0]), matrix.clone(), ints([v.width * 65_536, v.height * 65_536])]),
+        atom(b"mdia", [atom(b"mdhd", [ints([0, 0, 0, v.fps, n, 0x55c4_0000])]), atom(b"hdlr", [handler]), media]),
+    ])
+    file.push_bytes(atom(b"mdat", [v.data.clone()]))
+    file.push_bytes(atom(b"moov", [atom(b"mvhd", [ints([0, 0, 0, v.fps, n, 65_536, 16_777_216, 0, 0]), matrix, ints([0, 0, 0, 0, 0, 0, 2])]), track]))
+    file
+}

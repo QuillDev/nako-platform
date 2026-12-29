@@ -17,6 +17,15 @@ pub shareable extern service MediaApi {
     @target(os: "windows") fn join(@ptr mut cookie: [u64]) -> i32 = "CoIncrementMTAUsage";
     @target(os: "windows") fn leave(cookie: u64) -> i32 = "CoDecrementMTAUsage";
     @target(os: "windows") fn memory(@ptr bytes: [u8], size: u32) -> u64 = "SHCreateMemStream";
+    @target(os: "windows") fn create_transform(@ptr cls: [u32], outer: u64, context: u32, @ptr iid: [u32], @ptr mut out: [u64]) -> i32 = "CoCreateInstance";
+    @indirect fn set_pair(f: u64, obj: u64, @ptr key: [u32], value: u64) -> i32;
+    @indirect fn output_info(f: u64, obj: u64, stream: u32, @ptr mut info: [u32]) -> i32;
+    @indirect fn memory_buffer(f: u64, size: u32, @ptr mut out: [u64]) -> i32;
+    @indirect fn transform_type(f: u64, obj: u64, stream: u32, kind: u64, flags: u32) -> i32;
+    @indirect fn message(f: u64, obj: u64, code: u32, value: u64) -> i32;
+    @indirect fn output_sample(f: u64, obj: u64, flags: u32, count: u32, @ptr mut output: [u64], @ptr mut status: [u32]) -> i32;
+    @indirect fn length(f: u64, obj: u64, size: u32) -> i32;
+    @indirect fn set_value(f: u64, obj: u64, value: u64) -> i32;
     @indirect fn startup(f: u64, version: u32, flags: u32) -> i32;
     @indirect fn shutdown(f: u64) -> i32;
     @indirect fn stream_on(f: u64, input: u64, @ptr mut stream: [u64]) -> i32;

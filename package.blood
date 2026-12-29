@@ -18,7 +18,7 @@ Package {
             "FindResourceW", "SizeofResource", "LoadResource", "LockResource", "SetFileAttributesW", "MoveFileExW"
             "TerminateProcess", "GetExitCodeProcess", "CryptProtectData", "CryptUnprotectData"
             "CopyFileW", "DeleteFileW", "CreateProcessW", "__acrt_iob_func", "_wfreopen", "setvbuf"
-            "_fileno", "_get_osfhandle", "SetStdHandle", "CoInitializeEx", "CoUninitialize", "ShellExecuteW"
+            "_fileno", "_get_osfhandle", "SetStdHandle", "CoCreateInstance", "CoInitializeEx", "CoUninitialize", "ShellExecuteW"
             "ILCreateFromPathW", "ILFree", "SHOpenFolderAndSelectItems", "SHGetKnownFolderPath", "CoTaskMemFree", "wcsnlen"
             "OpenProcessToken", "GetCurrentProcess", "GetTokenInformation", "IsValidSid", "EqualSid", "IsWellKnownSid"
             "GetNamedSecurityInfoW", "GetAce", "LocalFree", "BuildTrusteeWithSidW", "SetEntriesInAclW", "InitializeSecurityDescriptor"

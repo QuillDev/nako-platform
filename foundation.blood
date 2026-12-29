@@ -7,18 +7,18 @@ const AUDIO_STREAM: u32 = 0xfffffffd
 priv const ATTRIBUTES: [u32; 4] = [0x2cd2d921, 0x44a7c447, 0xda4a3ca1, 0xe347c2bf]
 priv const CONTENT_TYPE: [u32; 4] = [0xfc358289, 0x460c3cb6, 0x68b624a4, 0x5a376012]
 priv const PROCESS_VIDEO: [u32; 4] = [0xfb394f3d, 0x42eeccf1, 0xb8f9b3bb, 0x1d68d545]
-priv const MAJOR_TYPE: [u32; 4] = [0x48eba18e, 0x4687f8c9, 0x740a11bf, 0x8f6af9c9]
-priv const SUBTYPE: [u32; 4] = [0xf7e34c9a, 0x471442e8, 0x29cb4bb7, 0xe5352cd7]
+const MAJOR_TYPE: [u32; 4] = [0x48eba18e, 0x4687f8c9, 0x740a11bf, 0x8f6af9c9]
+const SUBTYPE: [u32; 4] = [0xf7e34c9a, 0x471442e8, 0x29cb4bb7, 0xe5352cd7]
 priv const DURATION: [u32; 4] = [0x6c990d33, 0x477abb8e, 0x5d0d9885, 0x8ad8fc96]
-priv const FRAME_SIZE: [u32; 4] = [0x1652c33d, 0x4012d6b2, 0x037234b8, 0x7da34908]
+const FRAME_SIZE: [u32; 4] = [0x1652c33d, 0x4012d6b2, 0x037234b8, 0x7da34908]
 priv const STRIDE: [u32; 4] = [0x644b4e48, 0x45161e02, 0x1cc0ebb0, 0xc69ad4a9]
 priv const SAMPLE_RATE: [u32; 4] = [0x5faeeae7, 0x4c310290, 0x34c58a9e, 0xba9d8df6]
 priv const CHANNELS: [u32; 4] = [0x37e48bf5, 0x4c5b645e, 0xa9adde89, 0x6a699be2]
 priv const BITS: [u32; 4] = [0xf2deb57f, 0x476440fa, 0x4fed33aa, 0x69f61f2d]
 
 /// COM vtable slot including IUnknown's first three methods on Win64.
-priv fn method(obj: u64, slot: u64) -> u64 needs { MediaApi } { word(word(obj) + 8 * slot) }
-priv fn release(obj: u64) needs { MediaApi } { if obj != 0 { let _ = MediaApi.finish(method(obj, 2), obj) } }
+fn method(obj: u64, slot: u64) -> u64 needs { MediaApi } { word(word(obj) + 8 * slot) }
+fn release(obj: u64) needs { MediaApi } { if obj != 0 { let _ = MediaApi.finish(method(obj, 2), obj) } }
 
 struct Reader {
     core: u64 = 0, library: u64 = 0, cookie: u64 = 0, shutdown: u64 = 0
@@ -64,7 +64,7 @@ priv fn Reader.format(mut r: Reader, stream: u32) -> bool needs { MediaApi } {
     true
 }
 
-priv fn media_guid(code: u32) -> [u32; 4] { [code, 0x00100000, 0xaa000080, 0x719b3800] }
+fn media_guid(code: u32) -> [u32; 4] { [code, 0x00100000, 0xaa000080, 0x719b3800] }
 
 priv fn Reader.select(mut r: Reader, make: u64, stream: u32) -> bool needs { MediaApi } {
     let kind = [0u64]
@@ -196,8 +196,12 @@ fn Track.read(mut t: Track, mut r: Reader) -> bool needs { MediaApi } {
 /// IMFSample::ConvertToContiguousBuffer, followed by IMFMediaBuffer::Lock.
 fn Track.take(mut t: Track, limit: u64) -> Option<Vec<u8>> needs { MediaApi } {
     defer t.clear()
+    sample_bytes(t.sample, limit)
+}
+
+fn sample_bytes(sample: u64, limit: u64) -> Option<Vec<u8>> needs { MediaApi } {
     let buf = [0u64]
-    if MediaApi.stream_on(method(t.sample, 41), t.sample, mut buf) < 0 { return .None }
+    if MediaApi.stream_on(method(sample, 41), sample, mut buf) < 0 { return .None }
     defer release(buf[0])
     let mem = [0u64]; let size = [0u32]
     if MediaApi.lock(method(buf[0], 3), buf[0], mut mem, 0, mut size) < 0 { return .None }
