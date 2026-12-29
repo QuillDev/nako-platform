@@ -1,6 +1,10 @@
 /// Win64 ABI. Handles and addresses are pointer-sized, not DWORDs.
 namespace nako.platform
 
+pub shareable extern service Settings {
+    @target(os: "windows") fn setting(key: u64, @ptr path: [u16], @ptr name: [u16], flags: u32, kind: u64, @ptr mut value: [u32], @ptr mut size: [u32]) -> i32 = "RegGetValueW";
+}
+
 pub shareable extern service Win {
     @target(os: "windows") fn alloc(n: u64, size: u64) -> u64 = "calloc";
     @target(os: "windows") fn free(p: u64) = "free";
