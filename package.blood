@@ -7,7 +7,7 @@ Package {
             "dlopen", "dlsym", "dlclose", "@indirect", "strnlen"
             "clock_gettime", "strcmp", "strncmp", "sched_yield", "platform_media_*"
             "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive", "LoadLibraryExA", "GetProcAddress", "FreeLibrary", "CoIncrementMTAUsage", "CoDecrementMTAUsage", "SHCreateMemStream"
-            "nako_stream_send", "calloc", "free", "memcpy", "CloseHandle", "GetLastError", "GetModuleFileNameW"
+            "nako_stream_send", "calloc", "free", "memcpy", "CloseHandle", "GetLastError", "RegGetValueW", "GetModuleFileNameW"
             "FindResourceW", "SizeofResource", "LoadResource", "LockResource", "SetFileAttributesW", "MoveFileExW"
             "CopyFileW", "DeleteFileW", "CreateProcessW", "__acrt_iob_func", "_wfreopen", "setvbuf"
             "_fileno", "_get_osfhandle", "SetStdHandle", "CoInitializeEx", "CoUninitialize", "ShellExecuteW"

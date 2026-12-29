@@ -9,6 +9,8 @@ If you're building a full GUI app with windows, start with [Nako Native](https:/
 - **Files, links, and processes** for interacting cleanly with the host OS.
 - **Audio capture and playback** with shared microphone and speaker queues.
 - **In-memory and seekable media playback** with Windows Media Foundation or Linux GStreamer. The player reads movies on demand from an application-provided byte source. Raw H.264 packet decoding uses libavcodec on Linux.
+- **System appearance** for light/dark preferences, and desktop notifications on Linux.
+- **PDF pages** rendered as PNGs on Linux with Ghostscript in a bubblewrap sandbox.
 - **System tray menus** for background apps and desktop utilities.
 
 ## Use it
