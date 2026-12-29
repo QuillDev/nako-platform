@@ -1,0 +1,188 @@
+/// Silent H.264 video through Windows Media Foundation.
+namespace nako.platform
+
+/// Media Foundation counts time in units of 100 ns.
+priv const SECOND: u64 = 10_000_000
+
+priv const FRAME_RATE: [u32; 4] = [0xc459a2e8, 0x4e443d2c, 0xe5fe32b1, 0xb07b6c15]
+priv const PIXEL_ASPECT: [u32; 4] = [0xc6376a1e, 0x40278d0a, 0x9a6d45be, 0xb69bd30a]
+priv const INTERLACE: [u32; 4] = [0xe2724bb8, 0x4806e676, 0xd6a8b2b4, 0xcd4cb4ef]
+priv const AVERAGE_BITRATE: [u32; 4] = [0x20332624, 0x4d9efb0d, 0xf6cb0dbd, 0x2e106c78]
+priv const PROFILE: [u32; 4] = [0xad76a80b, 0x4e0b2d5c, 0xe56475b3, 0x36701320]
+priv const KEYFRAME_SPACING: [u32; 4] = [0xc16eb52b, 0x476f73a1, 0x9d83628d, 0x5206026a]
+priv const MATRIX: [u32; 4] = [0x3e23d450, 0x4d252c75, 0x16b90ea0, 0x2723d170]
+priv const PRIMARIES: [u32; 4] = [0xdbfbe4d7, 0x4ee00740, 0x0a859281, 0x3519e2b0]
+priv const TRANSFER: [u32; 4] = [0x5fb0fce9, 0x4935be5c, 0x83ec11a8, 0x93ed8e8f]
+priv const RANGE: [u32; 4] = [0xc21b8ee5, 0x4071b956, 0x5e32af8d, 0x11ab5cdf]
+priv const ENCODER: [u32; 4] = [0x6ca50344, 0x4ded051a, 0x33a47997, 0x355e1605]
+priv const TRANSFORM: [u32; 4] = [0xbf94c121, 0x4e6f5b05, 0x59ba0080, 0x4d416189]
+priv const MORE_INPUT: i32 = -1_072_861_838
+
+@derive(Copy)
+pub struct EncodeError {}
+
+/// Call on one thread. Always close, including after finish or an encoding error.
+pub linear struct WindowsEncoder {
+    priv core: u64, priv cookie: u64, priv shutdown: u64, priv encoder: u64
+    priv make_buffer: u64, priv make_sample: u64, priv room: u32
+    priv plane: Vec<u8>, priv track: Mp4, priv frames: u64 = 0, priv finished: bool = false
+}
+
+priv fn checked(hr: i32) fails { EncodeError } { if hr < 0 { fail EncodeError {} } }
+priv fn set32(obj: u64, key: [u32], value: u32) needs { MediaApi } fails { EncodeError } {
+    checked(MediaApi.set_number(method(obj, 21), obj, key, value))?
+}
+priv fn pair(obj: u64, key: [u32], high: u32, low: u32) needs { MediaApi } fails { EncodeError } {
+    checked(MediaApi.set_pair(method(obj, 22), obj, key, (high.to_u64() << 32) | low.to_u64()))?
+}
+
+priv fn configure(encoder: u64, make: u64, w: u32, h: u32, fps: u32, bitrate: u32, output: bool) needs { MediaApi } fails { EncodeError } {
+    let made = [0u64]
+    checked(MediaApi.media_type(make, mut made))?
+    let t = made[0]
+    defer release(t)
+    checked(MediaApi.set_guid(method(t, 24), t, MAJOR_TYPE, media_guid(0x73646976)))?
+    checked(MediaApi.set_guid(method(t, 24), t, SUBTYPE, media_guid(if output { 0x34363248 } else { 0x3231564e })))?
+    pair(t, FRAME_SIZE, w, h)?
+    pair(t, FRAME_RATE, fps, 1)?
+    pair(t, PIXEL_ASPECT, 1, 1)?
+    set32(t, INTERLACE, 2)?
+    set32(t, MATRIX, 1)?
+    set32(t, PRIMARIES, 2)?
+    set32(t, TRANSFER, 5)?
+    set32(t, RANGE, 2)?
+    if output {
+        set32(t, AVERAGE_BITRATE, bitrate)?
+        set32(t, PROFILE, 66)? // Baseline: do not reorder frames.
+        set32(t, KEYFRAME_SPACING, fps * 4)?
+    }
+    checked(MediaApi.transform_type(method(encoder, if output { 16 } else { 15 }), encoder, 0, t, 0))?
+}
+
+/// Even pixel dimensions, whole frames per second and bits per second.
+pub fn WindowsEncoder.open(w: u32, h: u32, fps: u32, bitrate: u32) -> WindowsEncoder needs { MediaApi } fails { EncodeError } {
+    if !(std.os.target() is .Windows) || w == 0 || h == 0 || w > 8192 || h > 8192 || w % 2 != 0 || h % 2 != 0 || fps == 0 || fps > 1000 || bitrate == 0 { fail EncodeError {} }
+    let core = MediaApi.library(c"mfplat.dll", 0, 0x800)
+    if core == 0 { fail EncodeError {} }
+    errdefer { let _ = MediaApi.unload(core) }
+    let start = MediaApi.address(core, c"MFStartup")
+    let stop = MediaApi.address(core, c"MFShutdown")
+    let make = MediaApi.address(core, c"MFCreateMediaType")
+    let make_buffer = MediaApi.address(core, c"MFCreateMemoryBuffer")
+    let make_sample = MediaApi.address(core, c"MFCreateSample")
+    if start == 0 || stop == 0 || make == 0 || make_buffer == 0 || make_sample == 0 { fail EncodeError {} }
+    let cookie = [0u64]
+    checked(MediaApi.join(mut cookie))?
+    errdefer { let _ = MediaApi.leave(cookie[0]) }
+    checked(MediaApi.startup(start, 0x20070, 0))?
+    errdefer { let _ = MediaApi.shutdown(stop) }
+    let made = [0u64]
+    checked(MediaApi.create_transform(ENCODER, 0, 1, TRANSFORM, mut made))?
+    let encoder = made[0]
+    errdefer release(encoder)
+    configure(encoder, make, w, h, fps, bitrate, true)?
+    configure(encoder, make, w, h, fps, bitrate, false)?
+    let info: [u32; 3] = [0; 3]
+    checked(MediaApi.output_info(method(encoder, 7), encoder, 0, mut info))?
+    checked(MediaApi.message(method(encoder, 23), encoder, 0x1000_0000, 0))?
+    checked(MediaApi.message(method(encoder, 23), encoder, 0x1000_0003, 0))?
+    let room = if (info[0] & 0x100) != 0 { 0 } else if info[1] == 0 { w * h * 2 } else { info[1] }
+    WindowsEncoder { core, cookie: cookie[0], shutdown: stop, encoder, make_buffer, make_sample, room,
+        plane: Vec.filled(w.to_u64() * h.to_u64() * 3 / 2, 0), track: Mp4 { width: w.to_u64(), height: h.to_u64(), fps: fps.to_u64() } }
+}
+
+pub fn WindowsEncoder.close(move v: WindowsEncoder) needs { MediaApi } {
+    let WindowsEncoder { encoder, shutdown, core, cookie, .. } = v
+    if std.os.target() is .Windows {
+        release(encoder)
+        let _ = MediaApi.shutdown(shutdown)
+        let _ = MediaApi.leave(cookie)
+        let _ = MediaApi.unload(core)
+    }
+}
+
+priv fn WindowsEncoder.sample(v: WindowsEncoder, n: u32) -> (u64, u64) needs { MediaApi } fails { EncodeError } {
+    let buffer = [0u64]
+    checked(MediaApi.memory_buffer(v.make_buffer, n, mut buffer))?
+    errdefer release(buffer[0])
+    let sample = [0u64]
+    checked(MediaApi.media_type(v.make_sample, mut sample))?
+    errdefer release(sample[0])
+    checked(MediaApi.set_value(method(sample[0], 42), sample[0], buffer[0]))?
+    (sample[0], buffer[0])
+}
+
+/// Add one top-down RGBA frame. Alpha is ignored.
+pub fn WindowsEncoder.add(mut v: WindowsEncoder, rgba: [u8]) needs { MediaApi } fails { EncodeError } {
+    if v.finished || rgba.len() != v.track.width * v.track.height * 4 { fail EncodeError {} }
+    to_nv12(rgba, v.track.width, v.track.height, mut v.plane)
+    let (sample, buffer) = v.sample(v.plane.len().to_u32())?
+    defer release(buffer)
+    defer release(sample)
+    let at = [0u64]
+    let length = [0u32]
+    checked(MediaApi.lock(method(buffer, 3), buffer, mut at, 0, mut length))?
+    let _ = MediaApi.copy(at[0], v.plane, v.plane.len())
+    checked(MediaApi.finish(method(buffer, 4), buffer))?
+    checked(MediaApi.length(method(buffer, 6), buffer, v.plane.len().to_u32()))?
+    let from = v.frames * SECOND / v.track.fps
+    v.frames += 1
+    checked(MediaApi.set_value(method(sample, 36), sample, from))?
+    checked(MediaApi.set_value(method(sample, 38), sample, v.frames * SECOND / v.track.fps - from))?
+    checked(MediaApi.transform_type(method(v.encoder, 24), v.encoder, 0, sample, 0))?
+    v.collect()?
+}
+
+priv fn WindowsEncoder.collect(mut v: WindowsEncoder) needs { MediaApi } fails { EncodeError } {
+    loop {
+        let (sample, buffer): (u64, u64) = if v.room != 0 { v.sample(v.room)? } else { (0, 0) }
+        defer release(buffer)
+        defer release(sample)
+        let slot = [0u64, sample, 0, 0]
+        let status = [0u32]
+        let result = MediaApi.output_sample(method(v.encoder, 25), v.encoder, 0, 1, mut slot, mut status)
+        release(slot[3])
+        let full = slot[1]
+        defer { if full != sample { release(full) } }
+        if result == MORE_INPUT { return }
+        checked(result)?
+        if full == 0 { fail EncodeError {} }
+        let at = [0i64]
+        checked(MediaApi.duration_of(method(full, 35), full, mut at))?
+        if at[0] < 0 || (at[0].to_u64() * v.track.fps + SECOND / 2) / SECOND != v.track.sizes.len() { fail EncodeError {} }
+        let bytes = sample_bytes(full, 0xffff_ffff) ?? fail EncodeError {}
+        if v.track.data.len() + bytes.len() >= 0xffff_0000 { fail EncodeError {} }
+        v.track.append(bytes)
+    }
+}
+
+/// Drain the encoder and return a complete MP4.
+pub fn WindowsEncoder.finish(mut v: WindowsEncoder) -> Vec<u8> needs { MediaApi } fails { EncodeError } {
+    if v.finished { fail EncodeError {} }
+    v.finished = true
+    checked(MediaApi.message(method(v.encoder, 23), v.encoder, 0x1000_0002, 0))?
+    checked(MediaApi.message(method(v.encoder, 23), v.encoder, 1, 0))?
+    v.collect()?
+    v.track.finish(v.frames)?
+}
+
+/// BT.709 at video range, with each colour shared by four pixels.
+fn to_nv12(rgba: [u8], width: u64, height: u64, mut out: [u8]) {
+    let row = width * 4
+    for i in 0..width * height {
+        let p = i * 4
+        out[i] = ((11_966 * rgba[p].to_u32() + 40_254 * rgba[p + 1].to_u32() + 4_064 * rgba[p + 2].to_u32() + 1_081_344) >> 16).to_u8()
+    }
+    let at = width * height
+    for y in 0..height / 2 {
+        for x in 0..width / 2 {
+            let p = y * 2 * row + x * 8
+            let r = (rgba[p].to_i32() + rgba[p + 4].to_i32() + rgba[p + row].to_i32() + rgba[p + row + 4].to_i32())
+            let g = (rgba[p + 1].to_i32() + rgba[p + 5].to_i32() + rgba[p + row + 1].to_i32() + rgba[p + row + 5].to_i32())
+            let b = (rgba[p + 2].to_i32() + rgba[p + 6].to_i32() + rgba[p + row + 2].to_i32() + rgba[p + row + 6].to_i32())
+            out[at] = ((28_784 * b - 22_189 * g - 6_595 * r + 33_685_504) >> 18).to_u8()
+            out[at + 1] = ((28_784 * r - 26_145 * g - 2_639 * b + 33_685_504) >> 18).to_u8()
+            at += 2
+        }
+    }
+}
