@@ -1,0 +1,23 @@
+/// Windows user-scoped data protection. The caller owns storage and file formats.
+namespace nako.platform
+
+pub fn protect_user(bytes: [u8]) -> Option<Vec<u8>> needs { Win } { transform(bytes, false) }
+pub fn unprotect_user(bytes: [u8]) -> Option<Vec<u8>> needs { Win } { transform(bytes, true) }
+
+priv fn transform(bytes: [u8], decrypt: bool) -> Option<Vec<u8>> needs { Win } {
+    if !(std.os.target() is .Windows) || bytes.len() == 0 || bytes.len() > 0xffff_ffff { return .None }
+    let at = Win.alloc(bytes.len(), 1)
+    if at == 0 { return .None }
+    defer Win.free(at)
+    let _ = Win.copy_in(at, bytes, bytes.len())
+    // DATA_BLOB: byte count, padding and pointer. Never prompt on a worker thread.
+    let input = [bytes.len(), at]
+    let out: [u64; 2] = [0, 0]
+    let ok = if decrypt { Win.unseal(input, 0, 0, 0, 0, 1, mut out) } else { Win.seal(input, 0, 0, 0, 0, 1, mut out) }
+    if ok == 0 || out[1] == 0 { return .None }
+    defer { let _ = Win.local_free(out[1]) }
+    let n = out[0] & 0xffff_ffff
+    let data: Vec<u8> = Vec.filled(n, 0)
+    if n > 0 { let _ = Win.copy_out(mut data, out[1], n) }
+    .Some(data)
+}

@@ -16,6 +16,7 @@ Package {
             "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive", "LoadLibraryExA", "GetProcAddress", "FreeLibrary", "CoIncrementMTAUsage", "CoDecrementMTAUsage", "SHCreateMemStream"
             "nako_stream_send", "calloc", "free", "memcpy", "CloseHandle", "GetLastError", "RegGetValueW", "GetModuleFileNameW"
             "FindResourceW", "SizeofResource", "LoadResource", "LockResource", "SetFileAttributesW", "MoveFileExW"
+            "TerminateProcess", "GetExitCodeProcess", "CryptProtectData", "CryptUnprotectData"
             "CopyFileW", "DeleteFileW", "CreateProcessW", "__acrt_iob_func", "_wfreopen", "setvbuf"
             "_fileno", "_get_osfhandle", "SetStdHandle", "CoInitializeEx", "CoUninitialize", "ShellExecuteW"
             "ILCreateFromPathW", "ILFree", "SHOpenFolderAndSelectItems", "SHGetKnownFolderPath", "CoTaskMemFree", "wcsnlen"
@@ -27,6 +28,6 @@ Package {
             "waveOutGetPosition", "waveOutReset", "waveOutUnprepareHeader", "waveOutClose"
         ]
         linux: Link { libs: ["dl"] }
-        windows: Link { libs: ["advapi32", "ole32", "shell32", "shlwapi", "user32", "winmm"] }
+        windows: Link { libs: ["crypt32", "advapi32", "ole32", "shell32", "shlwapi", "user32", "winmm"] }
     }
 }

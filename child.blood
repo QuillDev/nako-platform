@@ -1,0 +1,84 @@
+/// A single pausable background process, with no console or pipes.
+namespace nako.platform
+
+linear enum Running {
+    Windows { handle: u64, suspend: u64, resume: u64 }
+    Unix(std.sys.IoChild)
+}
+
+pub linear struct Child { priv running: Running, priv done: bool = false }
+@derive(Copy)
+pub struct ProcessError {}
+
+pub fn Child.start(exe: str, args: Vec<str>) -> Child needs { Win, std.sys.Process } fails { ProcessError } {
+    if std.os.target() is .Windows {
+        let lib = Win.module(wide("ntdll.dll"))
+        if lib == 0 { fail ProcessError {} }
+        let suspend = Win.address(lib, c"NtSuspendProcess")
+        let resume = Win.address(lib, c"NtResumeProcess")
+        if suspend == 0 || resume == 0 { fail ProcessError {} }
+        let handle = start_win(exe, args, 0x0800_0000) ?? fail ProcessError {}
+        return Child { running: .Windows { handle, suspend, resume } }
+    }
+    let cmd = std.sys.Command { program: exe.clone(), args: args.clone(), cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 0 }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true }) ?? fail ProcessError {}
+    Child { running: .Unix(move child) }
+}
+
+/// Suspend once, then resume once. A failed transition leaves the caller's state unchanged.
+pub fn Child.pause(c: Child, stop: bool) -> bool needs { Win, std.sys.Process } {
+    if c.done { return false }
+    match c.running {
+        .Windows { handle, suspend, resume } => Win.process_action(if stop { suspend } else { resume }, handle) == 0
+        .Unix(child) => {
+            let sent: Option<()> = try std.sys.Process.kill(child.pid().to_u64(), if stop { std.os.SIGSTOP } else { std.os.SIGCONT })
+            sent.is_some()
+        }
+    }
+}
+
+/// None while running, then true on a clean exit or false on any other exit.
+pub fn Child.wait(mut c: Child, ms: u32) -> Option<bool> needs { Win } fails { ProcessError } {
+    if c.done { fail ProcessError {} }
+    let result = c.running.wait(ms)?
+    c.done = result.is_some()
+    result
+}
+
+fn Running.wait(mut r: Running, ms: u32) -> Option<bool> needs { Win } fails { ProcessError } {
+    let good = match move r {
+        .Windows { handle, suspend, resume } => {
+            r = .Windows { handle, suspend, resume }
+            if !(std.os.target() is .Windows) { fail ProcessError {} }
+            let state = Win.wait(handle, ms)
+            if state == 258 { return .None }
+            if state != 0 { fail ProcessError {} }
+            let code: u32 = 0
+            if Win.exit_code(handle, mut code) == 0 { fail ProcessError {} }
+            code == 0
+        }
+        .Unix(child) => {
+            let result = try child.wait_within(ms.to_u64() * 1_000_000)
+            r = .Unix(move child)
+            let .Ok(status) = result else { fail ProcessError {} }
+            let exit = status ?? return .None
+            exit is std.sys.Exit.Code { code: 0 }
+        }
+    }
+    .Some(good)
+}
+
+/// Cancel if still running, then release the process even on an error path.
+pub fn Child.close(move c: Child) needs { Win, std.sys.Process } {
+    let Child { running, done } = c
+    match move running {
+        .Windows { handle, .. } => {
+            if !(std.os.target() is .Windows) { return }
+            if !done { let _ = Win.terminate(handle, 1); let _ = Win.wait(handle, 5000) }
+            let _ = Win.close(handle)
+        }
+        .Unix(child) => {
+            if done { let _ = std.sys.IoChild.wait(move child) ?? return } else { std.sys.IoChild.abort(move child) }
+        }
+    }
+}

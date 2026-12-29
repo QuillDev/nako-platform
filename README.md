@@ -7,6 +7,8 @@ If you're building a full GUI app with windows, start with [Nako Native](https:/
 ## What it provides
 
 - **Files, links, and processes** for interacting cleanly with the host OS.
+- **Background children** with timed waits, suspend, resume and cleanup. `Child.start` takes a program path and separate arguments. Always `defer Child.close(move child)`.
+- **Windows user protection** for byte sequences using `protect_user` and `unprotect_user`. Neither function writes files.
 - **Audio capture and playback** with shared microphone and speaker queues.
 - **In-memory and seekable media playback** with Windows Media Foundation or Linux GStreamer. The player reads movies on demand from an application-provided byte source. Raw H.264 packet decoding uses libavcodec on Linux.
 - **System appearance** for light/dark preferences, and desktop notifications on Linux.

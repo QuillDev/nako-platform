@@ -21,6 +21,13 @@ pub shareable extern service Win {
     @target(os: "windows") fn rename(@ptr src: [u16], @ptr dst: [u16], flags: u32) -> i32 = "MoveFileExW";
     @target(os: "windows") fn copy(@ptr src: [u16], @ptr dst: [u16], exclusive: i32) -> i32 = "CopyFileW";
     @target(os: "windows") fn delete(@ptr path: [u16]) -> i32 = "DeleteFileW";
+    @target(os: "windows") fn module(@ptr name: [u16]) -> u64 = "GetModuleHandleW";
+    @target(os: "windows") fn address(lib: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress";
+    @indirect fn process_action(f: u64, child: u64) -> i32;
+    @target(os: "windows") fn terminate(child: u64, code: u32) -> i32 = "TerminateProcess";
+    @target(os: "windows") fn exit_code(child: u64, mut code: u32) -> i32 = "GetExitCodeProcess";
+    @target(os: "windows") fn seal(@ptr data: [u64], label: u64, salt: u64, reserved: u64, prompt: u64, flags: u32, @ptr mut out: [u64]) -> i32 = "CryptProtectData";
+    @target(os: "windows") fn unseal(@ptr data: [u64], label: u64, salt: u64, reserved: u64, prompt: u64, flags: u32, @ptr mut out: [u64]) -> i32 = "CryptUnprotectData";
     @target(os: "windows") fn start(@ptr exe: [u16], @ptr mut line: [u16], process: u64, thread: u64, inherit: i32, flags: u32, env: u64, cwd: u64, @ptr startup: [u64], @ptr mut made: [u64]) -> i32 = "CreateProcessW";
 
     @target(os: "windows") fn stream(index: u32) -> u64 = "__acrt_iob_func";
