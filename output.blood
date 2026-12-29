@@ -1,0 +1,96 @@
+/// A steady stream of sound to the default speakers: signed 16-bit little-endian samples at 48 kHz, left then right.
+namespace nako.platform
+
+pub shareable extern service Pulse {
+    @target(os: "linux") fn unload(lib: u64) -> i32 = "dlclose";
+    @indirect fn open(f: u64, server: u64, name: std.ffi.CStr, way: i32, device: u64, title: std.ffi.CStr, @ptr format: [u32], map: u64, @ptr sizes: [u32], error: u64) -> u64;
+    @indirect fn write(f: u64, stream: u64, @ptr pcm: [u8], n: u64, error: u64) -> i32;
+    @indirect fn close(f: u64, stream: u64);
+}
+
+/// On Windows, how many pieces wait to be played, and the most bytes in one. They are ten milliseconds long.
+const WAITING: u64 = 6
+const PIECE: u64 = 1920
+
+@derive(Copy)
+pub struct Output { lib: u64 = 0, device: u64 = 0, event: u64 = 0, ring: u64 = 0, prepared: u64 = 0, next: u64 = 0, put: u64 = 0, drop: u64 = 0 }
+fn Output.header(o: Output, i: u64) -> u64 { o.ring + (PIECE + HEADER.to_u64()) * i }
+
+/// Nothing without speakers, and on systems this isn't written for yet: macOS and phones.
+pub fn Output.open() -> Option<Output> needs { Win, MediaApi, Pulse } {
+    if std.os.target() is .Windows { return open_wave() }
+    if std.os.target() is .Linux { return open_pulse() }
+    .None
+}
+/// Waits until there is room, so a loop around it keeps time. `pcm` is at most ten milliseconds. False when the speakers are gone.
+pub fn Output.write(mut o: Output, pcm: [u8]) -> bool needs { Win, Pulse } {
+    if o.device == 0 || pcm.is_empty() || pcm.len() > PIECE || pcm.len() % 4 != 0 { return false }
+    if std.os.target() is .Windows { return o.write_wave(pcm) }
+    if std.os.target() is .Linux { return Pulse.write(o.put, o.device, pcm, pcm.len(), 0) == 0 }
+    false
+}
+pub fn Output.close(mut o: Output) needs { Win, Pulse } {
+    if std.os.target() is .Windows { o.close_wave() }
+    if std.os.target() is .Linux && o.device != 0 { Pulse.close(o.drop, o.device); let _ = Pulse.unload(o.lib) }
+    o = Output {}
+}
+
+fn open_pulse() -> Option<Output> needs { MediaApi, Pulse } {
+    let lib = MediaApi.load(c"libpulse-simple.so.0", 2)
+    if lib == 0 { return .None }
+    let out = open_stream(lib)
+    if out.is_none() { let _ = Pulse.unload(lib) }
+    out
+}
+fn open_stream(lib: u64) -> Option<Output> needs { MediaApi, Pulse } {
+    let make = symbol(lib, c"pa_simple_new") ?? return .None
+    let put = symbol(lib, c"pa_simple_write") ?? return .None
+    let drop = symbol(lib, c"pa_simple_free") ?? return .None
+    // Little-endian 16-bit, then the rate and two channels. It may hold as much as `WAITING` pieces.
+    let device = Pulse.open(make, 0, c"Nako", 1, 0, c"Sound", [3, 48000, 2], 0, [0xffff_ffff, (WAITING * PIECE).to_u32(), 0xffff_ffff, 0xffff_ffff, 0xffff_ffff], 0)
+    if device == 0 { .None } else { .Some(Output { lib, device, put, drop }) }
+}
+
+fn open_wave() -> Option<Output> needs { Win } {
+    let o = Output { event: Win.event(0, 0, 0, 0), ring: Win.alloc(WAITING, HEADER.to_u64() + PIECE) }
+    let device: [u64; 1] = [0]
+    // WAVEFORMATEX: PCM, two channels, four bytes for both, 16 bits.
+    if o.event == 0 || o.ring == 0 || Win.speaker(mut device, 0xffffffff, [0x20001, 48000, 192000, 0x100004, 0], o.event, 0, 0x50000) != 0 { o.close_wave(); return .None }
+    o.device = device[0]
+    for i in 0..WAITING {
+        set_header(o.header(i), PIECE)
+        if Win.prepare_out(o.device, o.header(i), HEADER) != 0 { o.close_wave(); return .None }
+        o.prepared += 1
+    }
+    .Some(o)
+}
+/// A piece is free before it was ever played, or once it is done.
+fn is_waiting(h: u64) -> bool needs { Win } {
+    let flags: [u8; 1] = [0]
+    let _ = Win.copy_out(mut flags, h + 24, 1)
+    flags[0] & 16 != 0
+}
+fn Output.write_wave(mut o: Output, pcm: [u8]) -> bool needs { Win } {
+    let h = o.header(o.next)
+    let began = Win.ticks()
+    while is_waiting(h) {
+        if Win.ticks() - began > 1000 { return false }
+        let _ = Win.wait(o.event, 20)
+    }
+    let _ = Win.copy_in(h + HEADER.to_u64(), pcm, pcm.len())
+    // The length lies after the address.
+    let fields: [u64; 1] = [pcm.len()]
+    let _ = Win.write_word(h + 8, fields, 4)
+    o.next = (o.next + 1) % WAITING
+    Win.play(o.device, h, HEADER) == 0
+}
+fn Output.close_wave(mut o: Output) needs { Win } {
+    if o.device != 0 {
+        let _ = Win.reset_out(o.device)
+        for i in 0..o.prepared { let _ = Win.release_out(o.device, o.header(i), HEADER) }
+        // The device may still use the pieces when it won't close, so they stay.
+        if Win.close_out(o.device) != 0 { return }
+    }
+    if o.event != 0 { let _ = Win.close(o.event) }
+    if o.ring != 0 { Win.free(o.ring) }
+}
