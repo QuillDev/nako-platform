@@ -53,15 +53,38 @@ pub fn restart() -> bool needs { Win } {
 }
 
 /// Run the program directly. Do not involve a command interpreter or inherit handles.
-fn start_win(exe: str, args: Vec<str>, flags: u32) -> Option<u64> needs { Win } {
+fn start_win(exe: str, args: Vec<str>, job: u64) -> Option<u64> needs { Win } {
     if !valid(exe) || exe.contains("\"") { return .None }
     let command = std.sys.win_build_command_line(exe, args)
     if command.contains("\0") { return .None }
     let line = wide(command)
     if line.len() > 32_767 { return .None }
-    // STARTUPINFOW with just cb, and PROCESS_INFORMATION.
-    let startup: [u64; 13] = [0; 13]
-    startup[0] = 104
+    // STARTUPINFOEXW extends STARTUPINFOW with the attribute list pointer.
+    let startup: [u64; 14] = [0; 14]
+    startup[0] = if job == 0 { 104 } else { 112 }
+    let flags: u32 = 0
+    if job != 0 {
+        // PROC_THREAD_ATTRIBUTE_JOB_LIST assigns the job inside CreateProcess.
+        // Even a suspended child could be orphaned by a later AssignProcessToJobObject.
+        let bytes: u64 = 0
+        let _ = Win.attributes_start(0, 1, 0, mut bytes)
+        if bytes == 0 { return .None }
+        let list = Win.alloc(1, bytes + 8)
+        if list == 0 { return .None }
+        defer Win.free(list)
+        let value = list + bytes
+        let _ = Win.write_word(value, [job], 8)
+        if Win.attributes_start(list, 1, 0, mut bytes) == 0 { return .None }
+        defer Win.attributes_end(list)
+        if Win.attributes_put(list, 0, 0x2000d, value, 8, 0, 0) == 0 { return .None }
+        startup[13] = list
+        flags = 0x0808_0000 // CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT
+        return create_win(exe, mut line, flags, startup)
+    }
+    create_win(exe, mut line, flags, startup)
+}
+
+priv fn create_win(exe: str, mut line: [u16], flags: u32, startup: [u64]) -> Option<u64> needs { Win } {
     let made: [u64; 3] = [0; 3]
     if Win.start(wide(exe), mut line, 0, 0, 0, flags, 0, 0, startup, mut made) == 0 { return .None }
     let _ = Win.close(made[1])
