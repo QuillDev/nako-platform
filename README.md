@@ -19,7 +19,7 @@ If you're building a full GUI app with windows, start with [Nako Native](https:/
 
 ## Use it
 
-Requires Blood 0.0.24. Add this repository as a submodule, register it as a workspace member, and depend on `nako.platform` with `allow_ffi: true`. Provide `std.Unsafe` and the host services you need at your application root.
+Requires Blood 0.0.27. Add this repository as a submodule, register it as a workspace member, and depend on `nako.platform` with `allow_ffi: true`. Provide `std.Unsafe` and the host services you need at your application root.
 
 Check the package on its own:
 
