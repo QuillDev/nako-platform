@@ -10,6 +10,7 @@ If you're building a full GUI app with windows, start with [Nako Native](https:/
 - **Background children** with timed waits, suspend, resume and cleanup. `Child.start` takes a program path and separate arguments. Always `defer Child.close(move child)`.
 - **Windows user protection** for byte sequences using `protect_user` and `unprotect_user`. Neither function writes files.
 - **Audio capture and playback** with shared microphone and speaker queues.
+- **Conversations** through the default microphone and speakers without echo, on Windows and macOS. A Mac app needs `NSMicrophoneUsageDescription` and the `com.apple.security.device.audio-input` entitlement.
 - **In-memory and seekable media playback** with Windows Media Foundation or Linux GStreamer. The player reads movies on demand from an application-provided byte source. Raw H.264 packet decoding uses libavcodec on Linux.
 - **Windows video encoding** from even-sized RGBA frames to a silent fixed-rate H.264 MP4 in memory. Open `WindowsEncoder` with `MediaApi`, defer close, add each frame and finish once.
 - **System appearance** for light/dark preferences, and desktop notifications on Linux.

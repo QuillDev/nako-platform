@@ -26,10 +26,10 @@ pub fn Child.start(exe: str, args: Vec<str>) -> Child needs { Win, std.sys.Proce
 }
 
 /// Suspend once, then resume once. A failed transition leaves the caller's state unchanged.
-pub fn Child.pause(c: Child, stop: bool) -> bool needs { Win, std.sys.Process } {
+pub fn Child.pause(c: Child, stop: bool) -> bool needs { Win, ProcessApi, std.sys.Process } {
     if c.done { return false }
     match c.running {
-        .Windows { handle, suspend, resume } => Win.process_action(if stop { suspend } else { resume }, handle) == 0
+        .Windows { handle, suspend, resume } => ProcessApi.process_action(if stop { suspend } else { resume }, handle) == 0
         .Unix(child) => {
             let sent: Option<()> = try std.sys.Process.kill(child.pid().to_u64(), if stop { std.os.SIGSTOP } else { std.os.SIGCONT })
             sent.is_some()

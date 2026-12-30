@@ -1,0 +1,57 @@
+/// The default microphone and speakers for a conversation, as signed 16-bit little-endian mono samples at 48 kHz.
+/// The system removes what the speakers play from what the microphone hears. Windows and macOS only.
+namespace nako.platform
+
+pub shareable extern service MacVoice {
+    @target(os: "macos") fn open() -> i32 = "platform_voice_open";
+    @target(os: "macos") fn close() = "platform_voice_close";
+    @target(os: "macos") fn read(mut pcm: [u8], ms: u32) -> i64 = "platform_voice_read";
+    @target(os: "macos") fn write(pcm: [u8]) -> u64 = "platform_voice_write";
+}
+
+@derive(Copy)
+pub enum VoiceError { Unavailable, Denied, Failed }
+
+/// One at a time.
+pub linear struct Voice { priv dsp: VoiceDsp, priv speaker: Speaker }
+
+pub fn Voice.open() -> Voice needs { Win, MediaApi, MacVoice } fails { VoiceError } {
+    let dsp = VoiceDsp {}
+    if std.os.target() is .Windows {
+        if !dsp.open() { dsp.close(); fail VoiceError.Failed }
+    } else if std.os.target() is .MacOs {
+        let opened = MacVoice.open()
+        if opened < 0 { fail VoiceError.Denied }
+        if opened == 0 { fail VoiceError.Failed }
+    } else { fail VoiceError.Unavailable }
+    Voice { dsp, speaker: Speaker {} }
+}
+
+/// Adds what was heard to `pcm`, waiting at most `ms` for it. False once the microphone is gone.
+pub fn Voice.read(mut v: Voice, mut pcm: Vec<u8>, ms: u32) -> bool needs { Win, MediaApi, MacVoice } {
+    if std.os.target() is .Windows { return v.dsp.read(mut pcm, ms) }
+    if std.os.target() is .MacOs {
+        let heard = Vec.zeroed_u8(19200)
+        let n = MacVoice.read(mut heard, ms)
+        if n > 0 { pcm.push_bytes(heard[0..n.to_u64()]) }
+        return n >= 0
+    }
+    false
+}
+
+/// Queues sound and answers how many bytes it took. It takes none while enough waits already.
+pub fn Voice.write(mut v: Voice, pcm: [u8]) -> Option<u64> needs { Win, MacVoice } {
+    if std.os.target() is .Windows {
+        v.speaker.drop_played()
+        if v.speaker.lines.len() >= 4 { return .Some(0) }
+        return if v.speaker.play(0, pcm) { .Some(pcm.len()) } else { .None }
+    }
+    if std.os.target() is .MacOs { return .Some(MacVoice.write(pcm)) }
+    .None
+}
+
+pub fn Voice.close(move v: Voice) needs { Win, MediaApi, MacVoice } {
+    let Voice { dsp, speaker } = move v
+    if std.os.target() is .Windows { dsp.close(); speaker.hush(0); speaker.close_idle() }
+    if std.os.target() is .MacOs { MacVoice.close() }
+}
