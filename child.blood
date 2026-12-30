@@ -2,7 +2,7 @@
 namespace nako.platform
 
 linear enum Running {
-    Windows { handle: u64, suspend: u64, resume: u64 }
+    Windows { job: u64, handle: u64, suspend: u64, resume: u64 }
     Unix(std.sys.IoChild)
 }
 
@@ -17,8 +17,16 @@ pub fn Child.start(exe: str, args: Vec<str>) -> Child needs { Win, std.sys.Proce
         let suspend = Win.address(lib, c"NtSuspendProcess")
         let resume = Win.address(lib, c"NtResumeProcess")
         if suspend == 0 || resume == 0 { fail ProcessError {} }
-        let handle = start_win(exe, args, 0x0800_0000) ?? fail ProcessError {}
-        return Child { running: .Windows { handle, suspend, resume } }
+        // The sole job handle belongs to the parent and is never inherited.
+        let job = Win.new_job(0, 0)
+        if job == 0 { fail ProcessError {} }
+        errdefer { let _ = Win.close(job) }
+        // Win64 JOBOBJECT_EXTENDED_LIMIT_INFORMATION, LimitFlags at byte 16.
+        let limits: [u64; 18] = [0; 18]
+        limits[2] = 0x2000 // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if Win.limit_job(job, 9, limits, 144) == 0 { fail ProcessError {} }
+        let handle = start_win(exe, args, job) ?? fail ProcessError {}
+        return Child { running: .Windows { job, handle, suspend, resume } }
     }
     let cmd = std.sys.Command { program: exe.clone(), args: args.clone(), cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 0 }
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true }) ?? fail ProcessError {}
@@ -29,7 +37,7 @@ pub fn Child.start(exe: str, args: Vec<str>) -> Child needs { Win, std.sys.Proce
 pub fn Child.pause(c: Child, stop: bool) -> bool needs { Win, ProcessApi, std.sys.Process } {
     if c.done { return false }
     match c.running {
-        .Windows { handle, suspend, resume } => ProcessApi.process_action(if stop { suspend } else { resume }, handle) == 0
+        .Windows { handle, suspend, resume, .. } => ProcessApi.process_action(if stop { suspend } else { resume }, handle) == 0
         .Unix(child) => {
             let sent: Option<()> = try std.sys.Process.kill(child.pid().to_u64(), if stop { std.os.SIGSTOP } else { std.os.SIGCONT })
             sent.is_some()
@@ -47,8 +55,8 @@ pub fn Child.wait(mut c: Child, ms: u32) -> Option<bool> needs { Win } fails { P
 
 fn Running.wait(mut r: Running, ms: u32) -> Option<bool> needs { Win } fails { ProcessError } {
     let good = match move r {
-        .Windows { handle, suspend, resume } => {
-            r = .Windows { handle, suspend, resume }
+        .Windows { job, handle, suspend, resume } => {
+            r = .Windows { job, handle, suspend, resume }
             if !(std.os.target() is .Windows) { fail ProcessError {} }
             let state = Win.wait(handle, ms)
             if state == 258 { return .None }
@@ -72,9 +80,10 @@ fn Running.wait(mut r: Running, ms: u32) -> Option<bool> needs { Win } fails { P
 pub fn Child.close(move c: Child) needs { Win, std.sys.Process } {
     let Child { running, done } = c
     match move running {
-        .Windows { handle, .. } => {
+        .Windows { job, handle, .. } => {
             if !(std.os.target() is .Windows) { return }
-            if !done { let _ = Win.terminate(handle, 1); let _ = Win.wait(handle, 5000) }
+            let _ = Win.close(job)
+            if !done { let _ = Win.wait(handle, 5000) }
             let _ = Win.close(handle)
         }
         .Unix(child) => {

@@ -7,7 +7,7 @@ If you're building a full GUI app with windows, start with [Nako Native](https:/
 ## What it provides
 
 - **Files, links, and processes** for interacting cleanly with the host OS.
-- **Background children** with timed waits, suspend, resume and cleanup. `Child.start` takes a program path and separate arguments. Always `defer Child.close(move child)`.
+- **Background children** with timed waits, suspend, resume and cleanup. `Child.start` takes a program path and separate arguments. Always `defer Child.close(move child)`. On Windows 10 and later, closing the child or losing the parent ends the entire child process tree. Launch fails if Windows cannot assign the job.
 - **Windows user protection** for byte sequences using `protect_user` and `unprotect_user`. Neither function writes files.
 - **Audio capture and playback** with shared microphone and speaker queues.
 - **Conversations** through the default microphone and speakers without echo, on Windows and macOS. A Mac app needs `NSMicrophoneUsageDescription` and the `com.apple.security.device.audio-input` entitlement.
