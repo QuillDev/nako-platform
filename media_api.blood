@@ -21,6 +21,8 @@ pub shareable extern service MediaApi {
     @indirect fn set_pair(f: u64, obj: u64, @ptr key: [u32], value: u64) -> i32;
     @indirect fn output_info(f: u64, obj: u64, stream: u32, @ptr mut info: [u32]) -> i32;
     @indirect fn memory_buffer(f: u64, size: u32, @ptr mut out: [u64]) -> i32;
+    @indirect fn legacy_buffer(f: u64, sample: u64, buffer: u64, offset: u32, @ptr mut out: [u64]) -> i32;
+    @indirect fn contents(f: u64, buffer: u64, @ptr mut data: [u64], @ptr mut length: [u32]) -> i32;
     @indirect fn transform_type(f: u64, obj: u64, stream: u32, kind: u64, flags: u32) -> i32;
     @indirect fn message(f: u64, obj: u64, code: u32, value: u64) -> i32;
     @indirect fn output_sample(f: u64, obj: u64, flags: u32, count: u32, @ptr mut output: [u64], @ptr mut status: [u32]) -> i32;

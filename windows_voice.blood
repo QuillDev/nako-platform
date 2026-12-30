@@ -1,0 +1,123 @@
+/// Windows' voice capture DSP. It records the default microphone and takes out what the default speakers play.
+namespace nako.platform
+
+priv const VOICE_DSP: [u32; 4] = [0x745057c7, 0x4f2df353, 0x4358eea7, 0x0e737744]
+priv const MEDIA_OBJECT: [u32; 4] = [0xd8ad0f58, 0x41025494, 0x79ecc597, 0xf4bc598e]
+priv const PROPERTY_STORE: [u32; 4] = [0x886d8eeb, 0x44468cf2, 0xbacd028d, 0x99cfbd1d]
+/// 200 ms at 16 kHz.
+priv const ROOM: u32 = 6400
+/// DMO_OUTPUT_DATA_BUFFERF_INCOMPLETE: more is ready.
+priv const MORE: u64 = 0x0100_0000
+
+struct VoiceDsp { core: u64 = 0, cookie: u64 = 0, shutdown: u64 = 0, object: u64 = 0, memory: u64 = 0, buffer: u64 = 0, event: u64 = 0, last: u64 = 0, before: i64 = 0 }
+
+fn VoiceDsp.close(mut d: VoiceDsp) needs { Win, MediaApi } {
+    release(d.object)
+    release(d.buffer)
+    release(d.memory)
+    if d.shutdown != 0 { let _ = MediaApi.shutdown(d.shutdown) }
+    if d.cookie != 0 { let _ = MediaApi.leave(d.cookie) }
+    if d.core != 0 { let _ = MediaApi.unload(d.core) }
+    if d.event != 0 { let _ = Win.close(d.event) }
+    d = VoiceDsp {}
+}
+
+fn VoiceDsp.open(mut d: VoiceDsp) -> bool needs { Win, MediaApi } {
+    d.core = MediaApi.library(c"mfplat.dll", 0, 0x800)
+    if d.core == 0 { return false }
+    let start = MediaApi.address(d.core, c"MFStartup")
+    let stop = MediaApi.address(d.core, c"MFShutdown")
+    let make = MediaApi.address(d.core, c"MFCreateMemoryBuffer")
+    let wrap = MediaApi.address(d.core, c"MFCreateLegacyMediaBufferOnMFMediaBuffer")
+    if start == 0 || stop == 0 || make == 0 || wrap == 0 { return false }
+    let out = [0u64]
+    if MediaApi.join(mut out) < 0 { return false }
+    d.cookie = out[0]
+    if MediaApi.startup(start, 0x20070, 1) < 0 { return false }
+    d.shutdown = stop
+    out[0] = 0
+    if MediaApi.memory_buffer(make, ROOM, mut out) < 0 { return false }
+    d.memory = out[0]
+    out[0] = 0
+    if MediaApi.legacy_buffer(wrap, 0, d.memory, 0, mut out) < 0 { return false }
+    d.buffer = out[0]
+    out[0] = 0
+    if MediaApi.create_transform(VOICE_DSP, 0, 1, MEDIA_OBJECT, mut out) < 0 { return false }
+    d.object = out[0]
+    d.event = Win.event(0, 0, 0, 0)
+    d.event != 0 && d.set_modes() && d.set_format() && MediaApi.finish(method(d.object, 18), d.object) >= 0 && d.started()
+}
+
+priv fn VoiceDsp.started(mut d: VoiceDsp) -> bool needs { Win } { d.last = Win.ticks(); true }
+
+/// Echo cancelling for one microphone, with the DSP opening both devices itself.
+priv fn VoiceDsp.set_modes(d: VoiceDsp) -> bool needs { MediaApi } {
+    let out = [0u64]
+    if MediaApi.interface_of(method(d.object, 0), d.object, PROPERTY_STORE, mut out) < 0 { return false }
+    let store = out[0]
+    defer release(store)
+    let set = method(store, 6)
+    // A VT_I4 of 0, then a VT_BOOL of true.
+    MediaApi.position(set, store, [0x6f52c567, 0x4bd20360, 0xbfcc1796, 0x39c92114, 2], [3, 0, 0]) >= 0 &&
+        MediaApi.position(set, store, [0x6f52c567, 0x4bd20360, 0xbfcc1796, 0x39c92114, 3], [11, 0xffff, 0]) >= 0
+}
+
+/// 16 kHz is the nearest it offers to 48.
+priv fn VoiceDsp.set_format(d: VoiceDsp) -> bool needs { Win, MediaApi } {
+    let p = Win.alloc(14, 8)
+    if p == 0 { return false }
+    defer Win.free(p)
+    let audio = media_guid(0x73647561)
+    let pcm = media_guid(1)
+    let wave = mono(16000)
+    let at = p + 88
+    // DMO_MEDIA_TYPE with FORMAT_WaveFormatEx, followed by the WAVEFORMATEX it points to.
+    let fields: [u32; 28] = [audio[0], audio[1], audio[2], audio[3], pcm[0], pcm[1], pcm[2], pcm[3], 1, 0, 2,
+        0x05589f81, 0x11cec356, 0xaa0001bf, 0x5a595500, 0, 0, 0, 18, 0, (at & 0xffff_ffff).to_u32(), (at >> 32).to_u32(), wave[0], wave[1], wave[2], wave[3], wave[4], 0]
+    let words: [u64; 14] = [0; 14]
+    for i in 0..14u64 { words[i] = fields[i * 2].to_u64() | (fields[i * 2 + 1].to_u64() << 32) }
+    let _ = Win.write_word(p, words, 112)
+    MediaApi.transform_type(method(d.object, 9), d.object, 0, p, 0) >= 0
+}
+
+fn VoiceDsp.read(mut d: VoiceDsp, mut pcm: Vec<u8>, ms: u32) -> bool needs { Win, MediaApi } {
+    let began = Win.ticks()
+    let had = pcm.len()
+    loop {
+        if MediaApi.length(method(d.buffer, 3), d.buffer, 0) < 0 { return false }
+        let slot = [d.buffer, 0u64, 0, 0]
+        let status = [0u32]
+        if MediaApi.output_sample(method(d.object, 22), d.object, 0, 1, mut slot, mut status) < 0 { return false }
+        let at = [0u64]
+        let size = [0u32]
+        if MediaApi.contents(method(d.buffer, 5), d.buffer, mut at, mut size) < 0 { return false }
+        let n = size[0].to_u64()
+        if at[0] != 0 && n > 0 && n <= ROOM.to_u64() {
+            let heard = Vec.zeroed_u8(n)
+            let _ = Win.copy_out(mut heard, at[0], n)
+            d.before = triple(heard, d.before, mut pcm)
+            d.last = Win.ticks()
+        }
+        if slot[1] & MORE != 0 { continue }
+        let now = Win.ticks()
+        if pcm.len() > had || now - began >= ms.to_u64() { return now - d.last <= 3000 }
+        let _ = Win.wait(d.event, 5)
+    }
+}
+
+/// 16 kHz to 48 kHz along straight lines. `before` is the last sample of the sound before this, and the answer that of this one.
+fn triple(pcm: [u8], before: i64, mut out: Vec<u8>) -> i64 {
+    let last = before
+    let at: u64 = 0
+    while at + 2 <= pcm.len() {
+        let next = std.bytes.load_i16_le(pcm, at).to_i64()
+        for k in 1..4i64 {
+            let x = (last + (next - last) * k / 3).to_i16().to_u16()
+            out.push((x & 255).to_u8())
+            out.push((x >> 8).to_u8())
+        }
+        last = next
+        at += 2
+    }
+    last
+}

@@ -1,0 +1,10 @@
+namespace nako.platform
+
+test "sound at 16 kHz becomes 48 kHz without a jump between two reads" {
+    let out: Vec<u8> = []
+    let last = triple([44, 1], 0, mut out)
+    let _ = triple([0, 0], last, mut out)
+    let heard: Vec<i64> = []
+    for i in 0..out.len() / 2 { heard.push(std.bytes.load_i16_le(out.view_of(), i * 2).to_i64()) }
+    assert heard == [100, 200, 300, 200, 100, 0]
+}
