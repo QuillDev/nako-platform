@@ -1,8 +1,11 @@
-/// Desktop alerts, through the notification service on the session bus.
+/// Desktop alerts: the session bus's notification service on Linux, toasts on Windows and Notification Center on macOS.
 namespace nako.platform
 
 /// `key` is returned on click. Leave it empty for a notification without an action.
 pub struct Alert { pub key: str, pub title: str, pub body: str }
+
+/// Who alerts come from. Windows shows the name and the PNG at `icon`, and files them under `id`, which has to be unique to the app.
+pub struct AlertApp { pub id: str, pub name: str, pub icon: str }
 
 pub enum Delivery { Shown, Failed, Clicked { key: str, token: str } }
 
@@ -10,7 +13,7 @@ pub enum Delivery { Shown, Failed, Clicked { key: str, token: str } }
 priv struct Undelivered {}
 priv const SERVICE: str = "org.freedesktop.Notifications"
 priv const PLACE: str = "/org/freedesktop/Notifications"
-priv const LISTEN_NS: u64 = 200_000_000
+const LISTEN_NS: u64 = 200_000_000
 
 /// `text` as a quoted GVariant string.
 priv fn quoted(text: str) -> str { "'${text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "").replace("\0", "")}'" }
@@ -101,13 +104,12 @@ priv fn show_and_listen<T: std.Portable>(app: str, move first: T, asks: std.sync
     }
 }
 
-pub fn supports_alerts(phone: bool) -> bool { !phone && std.os.target() is .Linux }
-
 /// `describe` keeps the caller's payload on its channel. A notification without a key reports Shown instead of a later click.
-pub fn answer_alerts<T: std.Portable>(app: str, phone: bool, asks: std.sync.Channel<T>, describe: |T| -> Alert, notify: |move Delivery| -> ()) needs { std.sys.Process } {
-    if !supports_alerts(phone) { while (try asks.recv()).ok() is .Some(_) { notify(Delivery.Failed) }; return }
+pub fn answer_alerts<T: std.Portable>(app: AlertApp, asks: std.sync.Channel<T>, describe: |T| -> Alert, notify: |move Delivery| -> ()) needs { std.sys.Process, Win, WinTray, MediaApi, WinAlerts, MacAlerts } {
+    if std.os.target() is .Windows { answer_windows(app, asks, describe, notify); return }
+    if std.os.target() is .MacOs { answer_mac(asks, describe, notify); return }
     while (try asks.recv()).ok() is .Some(alert) {
-        match (try show_and_listen(app, move alert, asks, describe, notify)) {
+        match (try show_and_listen(app.name, move alert, asks, describe, notify)) {
             .Ok(done) => if done { return },
             .Err(_) => { notify(Delivery.Failed) },
         }

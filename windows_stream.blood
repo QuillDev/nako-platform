@@ -13,7 +13,7 @@ fn movie_stream(key: u64, size: u64) -> u64 needs { Win, MediaApi } {
     p
 }
 
-priv fn references(p: u64, more: bool) -> u32 needs { MediaApi, Win } {
+fn references(p: u64, more: bool) -> u32 needs { MediaApi, Win } {
     MediaApi.stream_lock(p + 8)
     let n = word(p + 16)
     let next = if more { n + 1 } else { n - 1 }
