@@ -1,0 +1,67 @@
+/// Memory at a fixed address for C structs. Fields go in one by one and line up to their size, as in C.
+namespace win_shell
+
+pub struct Zone { base: u64, used: u64, size: u64 }
+
+pub fn Zone.new(size: u64) -> Zone needs { Win } { Zone { base: Win.calloc(size, 1), used: 0, size: size } }
+pub fn Zone.align(mut z: Zone, n: u64) -> u64 {
+    z.used = (z.used + n - 1) / n * n
+    z.base + z.used
+}
+pub fn Zone.u32(mut z: Zone, v: u32) needs { std.Unsafe } {
+    let at = z.align(4)
+    assert z.used + 4 <= z.size
+    std.ffi.MutPtr.from_raw<u32>(at).write(v)
+    z.used += 4
+}
+pub fn Zone.u64(mut z: Zone, v: u64) needs { std.Unsafe } {
+    let at = z.align(8)
+    assert z.used + 8 <= z.size
+    std.ffi.MutPtr.from_raw<u64>(at).write(v)
+    z.used += 8
+}
+/// Several 32-bit fields in a row.
+pub fn Zone.many(mut z: Zone, list: [u32]) -> u64 needs { std.Unsafe } {
+    let at = z.align(8)
+    for v in list { z.u32(v) }
+    at
+}
+/// Several addresses or handles in a row.
+pub fn Zone.list(mut z: Zone, list: [u64]) -> u64 needs { std.Unsafe } {
+    let at = z.align(8)
+    for v in list { z.u64(v) }
+    at
+}
+pub fn Zone.zeros(mut z: Zone, n: u64) -> u64 needs { std.Unsafe } {
+    let at = z.align(8)
+    for _ in 0..(n + 7) / 8 { z.u64(0) }
+    at
+}
+pub fn peek32(at: u64) -> u32 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u32>(at).read() }
+pub fn peek64(at: u64) -> u64 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u64>(at).read() }
+pub fn bits(v: f32) -> u32 { v.to_bits() }
+/// Copies a list of plain values to an address.
+pub fn put<T: std.Copy>(at: u64, list: [T]) needs { std.Unsafe } {
+    let p = std.ffi.MutPtr.from_raw<T>(at)
+    for i in 0..list.len() { p.write_at(i, list[i].clone()) }
+}
+
+/// Calls a C function. On 64-bit Windows every integer and pointer takes one 64-bit slot and the caller cleans up, so one shape fits them all.
+pub fn call(f: u64, a: u64 = 0, b: u64 = 0, c: u64 = 0, d: u64 = 0, e: u64 = 0, g: u64 = 0, h: u64 = 0, i: u64 = 0, j: u64 = 0, k: u64 = 0, l: u64 = 0, m: u64 = 0) -> i32 needs { Win } {
+    Win.invoke(f, a, b, c, d, e, g, h, i, j, k, l, m)
+}
+
+/// An interface's name, as four words.
+pub fn is_id(at: u64, id: [u32]) -> bool needs { std.Unsafe } {
+    for i in 0..4u64 { if peek32(at + i * 4) != id[i] { return false } }
+    true
+}
+pub const ANY_OBJECT: [u32; 4] = [0, 0, 0xc0, 0x4600_0000]
+pub const REFUSED: u32 = 0x8000_4002
+
+/// A zero-ended UTF-16 string in the zone.
+pub fn Zone.wide(mut z: Zone, units: [u16]) -> u64 needs { std.Unsafe } {
+    let at = z.zeros(units.len() * 2 + 2)
+    put<u16>(at, units)
+    at
+}

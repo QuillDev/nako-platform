@@ -21,6 +21,23 @@ pub struct Node {
     role: u8, flags: u8, reserved: u16, pad: u32
 }
 
+/// Where text is being typed, in points. `active` is 0 without a field.
+@repr(C, nopad) @derive(Copy)
+pub struct ImeCursor {
+    x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0
+    sel_start: u32 = 0, sel_end: u32 = 0, active: u32 = 0, pad: u32 = 0
+}
+
+/// A screen, in points.
+@repr(C, nopad) @derive(Copy)
+pub struct Display {
+    frame: simd<f32, 4>, visible: simd<f32, 4>, safe_insets: simd<f32, 4>
+    aux_top_left_w: f32, aux_top_right_w: f32, scale: f32, flags: u32
+}
+
+@repr(C, nopad) @derive(Copy)
+pub struct ClipRect { rect: simd<f32, 4>, radii: simd<f32, 4> }
+
 pub const CHECKED: u8 = 1
 pub const SWITCH: u8 = 9
 
@@ -74,3 +91,13 @@ pub const HOST_KEY_END: i32 = 63275
 pub const HOST_KEY_PAGE_UP: i32 = 63276
 pub const HOST_KEY_PAGE_DOWN: i32 = 63277
 pub const EV_REOPEN: u32 = 19
+pub const OVERLAY_HIT_CAP: u64 = 16384
+pub const CAP_HOTKEYS: u64 = 16
+pub const CAP_UI_SCALE: u64 = 128
+pub const CAP_PANEL_ORIGIN: u64 = 256
+pub const CAP_LAYER_OVERLAY: u64 = 512
+pub const CAP_SCREEN_SHARE_PRIV: u64 = 1024
+pub const CAP_A11Y: u64 = 8192
+pub const CAP_IME: u64 = 16384
+pub const DISPLAY_IS_PRIMARY: u32 = 2
+pub const DISPLAY_TOP_LEFT_ORIGIN: u32 = 4

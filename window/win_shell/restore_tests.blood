@@ -1,0 +1,9 @@
+namespace win_shell
+
+test "restoring a window that fills the screen makes it smaller, and keeps any other place" {
+    let screen = Screen { all: Rect { right: 1920, bottom: 1080 }, work: Rect { right: 1920, bottom: 1032 } }
+    let full = restored(Rect { left: 1, top: 1, right: 1919, bottom: 1031 }, screen)
+    assert full.left == 240 && full.top == 129 && full.right == 1680 && full.bottom == 903
+    let half = restored(Rect { right: 960, bottom: 1032 }, screen)
+    assert half.left == 0 && half.top == 0 && half.right == 960 && half.bottom == 1032
+}
