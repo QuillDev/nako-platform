@@ -1,0 +1,170 @@
+/// A small blurred picture of the screen behind a window, without the window in it.
+/// Windows' magnifier reads the screen, since it can leave a window out.
+namespace win_shell
+
+/// Screen pixels along each side of one pixel of the picture.
+const CELL: u32 = 4
+
+@repr(C) @derive(Copy)
+struct Frost { holder: u64 = 0, lens: u64 = 0, aim: u64 = 0, small: u64 = 0, w: u32 = 0, h: u32 = 0, got: u32 = 0, blur: u32 = 0, last: u64 = 0, failed: u32 = 0, aiming: u32 = 0, missed: u32 = 0, pad: u32 = 0 }
+
+fn frost_at(at: u64) -> std.ffi.MutPtr<Frost> needs { std.Unsafe } { std.ffi.MutPtr.from_raw<Frost>(at) }
+
+/// Windows hands over the screen's pixels here, before `aim` returns.
+@target(os: "windows")
+@c_fn("blood_ui_frost_pixels")
+pub fn frost_pixels(_lens: u64, from: u64, about: u64, _to: u64, _to_about: u64, _whole: u64, _part: u64, _dirty: u64) -> i32 {
+    provide { std.Unsafe } { provide { Win } {
+        // The window Windows names here doesn't lead back to ours, so look for the one that asked.
+        let at: u64 = 0
+        for h in thread_hosts() { let own = h.read().frost; if own != 0 && frost_at(own).read().aiming != 0 { at = own } }
+        if at == 0 || from == 0 { return 1 }
+        let f = frost_at(at).read()
+        let (w, h, stride) = (peek32(about), peek32(about + 4), peek32(about + 24).to_u64())
+        if f.small == 0 || w < f.w * CELL || h < f.h * CELL || stride < w.to_u64() * 4 { return 1 }
+        let screen = from + peek32(about + 28).to_u64()
+        let out = std.ffi.MutPtr.from_raw<u32>(f.small)
+        for y in 0..f.h.to_u64() {
+            let one = screen + (y * CELL.to_u64() + 1) * stride
+            for x in 0..f.w.to_u64() {
+                let a = one + (x * CELL.to_u64() + 1) * 4
+                let (p, q, r, s) = (peek32(a), peek32(a + 8), peek32(a + 2 * stride), peek32(a + 2 * stride + 8))
+                let blue = ((p & 255) + (q & 255) + (r & 255) + (s & 255)) / 4
+                let green = (((p >> 8) & 255) + ((q >> 8) & 255) + ((r >> 8) & 255) + ((s >> 8) & 255)) / 4
+                let red = (((p >> 16) & 255) + ((q >> 16) & 255) + ((r >> 16) & 255) + ((s >> 16) & 255)) / 4
+                out.write_at(y * f.w.to_u64() + x, 0xff00_0000 | (blue << 16) | (green << 8) | red)
+            }
+        }
+        frost_at(at).write(Frost { got: 1, ..f })
+        1
+    } }
+}
+
+/// Opens the magnifier in a window nobody sees. Leaves `failed` set where Windows won't.
+fn Host.open_frost(h: Host, at: u64) needs { std.Unsafe, Win } {
+    let f = Frost { failed: 1 }
+    frost_at(at).write(f)
+    let lib = Win.library(c"Magnification.dll", 0, 0x800)
+    if lib == 0 { return }
+    let (start, tell, leave_out, aim) = (Win.symbol(lib, c"MagInitialize"), Win.symbol(lib, c"MagSetImageScalingCallback"), Win.symbol(lib, c"MagSetWindowFilterList"), Win.symbol(lib, c"MagSetWindowSource"))
+    if start == 0 || tell == 0 || leave_out == 0 || aim == 0 || call(start) == 0 { return }
+    f.holder = Win.create_window(0x8_0000, wide("Static"), wide(""), 0x8000_0000, 0, 0, 0, 0, 0, 0, 0, 0)
+    if f.holder == 0 { return }
+    f.lens = Win.create_window(0, wide("Magnifier"), wide(""), 0x5000_0000, 0, 0, 0, 0, f.holder, 0, 0, 0)
+    f.aim = aim
+    let z = Zone.new(64)
+    if z.base == 0 { return }
+    defer Win.release(z.base)
+    let out = z.list([h.read().window])
+    if f.lens != 0 && call(tell, f.lens, Win.frost_pixels().raw()) != 0 && call(leave_out, f.lens, 0, 1, out) != 0 { f.failed = 0 }
+    frost_at(at).write(f)
+}
+
+fn Host.close_frost(h: Host) needs { std.Unsafe, Win } {
+    let at = h.read().frost
+    if at == 0 { return }
+    let f = frost_at(at).read()
+    if f.holder != 0 { let _ = Win.destroy_window(f.holder) }
+    Win.release(f.small)
+    Win.release(at)
+    h.edit { mut s => s.frost = 0 }
+}
+
+/// One pass of a box blur along lines of `n` pixels `step` apart. The ends repeat.
+fn blur_lines(from: [u8], mut to: [u8], lines: u64, next: u64, n: u64, step: u64, r: u64) {
+    let span = (2 * r + 1).to_u32()
+    for l in 0..lines {
+        let base = l * next
+        for c in 0..3u64 {
+            let sum: u32 = from[base + c].to_u32() * (r + 1).to_u32()
+            for i in 1..r + 1 { sum += from[base + std.num.min(i, n - 1) * step + c].to_u32() }
+            for i in 0..n {
+                to[base + i * step + c] = ((sum + span / 2) / span).to_u8()
+                sum += from[base + std.num.min(i + r + 1, n - 1) * step + c].to_u32()
+                sum -= from[base + (if i > r { i - r } else { 0 }) * step + c].to_u32()
+            }
+        }
+    }
+}
+
+/// Fills `out` with red-first pixels. Returns the width above the height, 1 when nothing changed, or 0 without a picture.
+fn Host.frost(h: Host, blur: f32, mut out: [u8]) -> u64 needs { std.Unsafe, Win } {
+    let s = h.read()
+    if s.window == 0 || s.headless || s.hidden || Win.minimized(s.window) != 0 { return 0 }
+    if s.frost == 0 {
+        let at = Win.calloc(1, std.mem.size_of<Frost>())
+        if at == 0 { return 0 }
+        h.open_frost(at)
+        h.edit { mut s => s.frost = at }
+    }
+    let at = h.read().frost
+    let f = frost_at(at).read()
+    if f.failed != 0 { return 0 }
+    if !(blur > 0.0) {
+        // The app drops its picture, so the next one has to be sent even if nothing moved.
+        f.last = 0
+        frost_at(at).write(f)
+        return 0
+    }
+    let area = Rect {}
+    let corner = Point {}
+    if Win.client_rect(s.window, mut area) == 0 || Win.to_screen(s.window, mut corner) == 0 || area.right < 16 || area.bottom < 16 { return 0 }
+    let (w, tall) = (area.right.to_u32() / CELL, area.bottom.to_u32() / CELL)
+    let count = w.to_u64() * tall.to_u64()
+    if out.len() < count * 4 { return 0 }
+    if w != f.w || tall != f.h {
+        Win.release(f.small)
+        f.small = Win.calloc(count, 4)
+        f.w = w
+        f.h = tall
+        f.last = 0
+        let _ = Win.place_window(f.lens, 0, 0, 0, area.right, area.bottom, 0x14)
+    }
+    f.got = 0
+    f.aiming = 1
+    frost_at(at).write(f)
+    let z = Zone.new(32)
+    if z.base == 0 { return 0 }
+    defer Win.release(z.base)
+    let behind = z.zeros(16)
+    put<i32>(behind, [corner.x, corner.y, corner.x + area.right, corner.y + area.bottom])
+    let aimed = call(f.aim, f.lens, behind) != 0
+    let got = frost_at(at).read().got != 0
+    f.aiming = 0
+    f.missed = if aimed && got { 0 } else { f.missed + 1 }
+    // Windows skips one now and then. Only several in a row take the picture away.
+    if f.missed > 20 { f.last = 0 }
+    frost_at(at).write(f)
+    if f.missed != 0 { return if f.last != 0 { 1 } else { 0 } }
+    let r = std.num.clamp(round(blur * s.full_scale() / CELL.to_f32()), 1, 40).to_u32()
+    let sum: u64 = 0xcbf2_9ce4_8422_2325
+    let small = std.ffi.Ptr.from_raw<u32>(f.small)
+    for i in 0..count { sum = (sum ^ small.read_at(i).to_u64()).wrapping_mul(0x100_0000_01b3) }
+    if sum == f.last && r == f.blur { return 1 }
+    f.last = sum
+    f.blur = r
+    f.got = 1
+    frost_at(at).write(f)
+    let n = count * 4
+    let a: Vec<u8> = Vec.zeroed_u8(n)
+    let b: Vec<u8> = Vec.zeroed_u8(n)
+    let _ = Win.copy_out(mut a, f.small, n)
+    let row = w.to_u64() * 4
+    for _ in 0..3 {
+        blur_lines(a, mut b, tall.to_u64(), row, w.to_u64(), 4, r.to_u64())
+        blur_lines(b, mut a, w.to_u64(), 4, tall.to_u64(), row, r.to_u64())
+    }
+    for i in 0..count { a[i * 4 + 3] = 255 }
+    let _ = std.slice.copy_bytes(mut out, a)
+    (w.to_u64() << 32) | tall.to_u64()
+}
+
+@target(os: "windows")
+@export("blood_ui_frost")
+pub fn blood_ui_frost(host: u64, blur: f32, mut out: [u8]) -> u64 {
+    provide { std.Unsafe } { provide { Win, Reader } {
+        let .Some(h) = enter(host) else { return 0 }
+        defer h.leave()
+        h.frost(blur, mut out)
+    } }
+}

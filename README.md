@@ -6,7 +6,7 @@ Drawing belongs in [Nako Renderer](https://github.com/QuillDev/nako-renderer). I
 
 ## What it provides
 
-- **Windows and input** in `window/`, each its own package, so an app only links what it uses: `win32`, `x11` with `x11_input` and `x11_text`, and `android` for a NativeActivity. `input` holds the events they share. `linux_shell` opens the Wayland and X11 windows Nako UI draws in, with `shell` holding what every such window shares. `android_surface` and `android_jni` run an app inside an Android view, described in [android/view](android/view/README.md).
+- **Windows and input** in `window/`, each its own package, so an app only links what it uses: `win32`, `x11` with `x11_input` and `x11_text`, and `android` for a NativeActivity. `input` holds the events they share. `linux_shell` opens the Wayland and X11 windows Nako UI draws in and `win_shell` the Windows ones, with `shell` holding what they share. `android_surface` and `android_jni` run an app inside an Android view, described in [android/view](android/view/README.md).
 - **Files, links, and processes** for interacting cleanly with the host OS.
 - **Background children** with timed waits, suspend, resume and cleanup. `Child.start` takes a program path and separate arguments. Always `defer Child.close(move child)`. On Windows 10 and later, closing the child or losing the parent ends the entire child process tree. Launch fails if Windows cannot assign the job.
 - **Windows user protection** for byte sequences using `protect_user` and `unprotect_user`. Neither function writes files.
