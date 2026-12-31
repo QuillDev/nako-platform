@@ -1,0 +1,15 @@
+namespace android
+
+/// Lock a live ANativeWindow* for writing. Pair with `post`, and never keep the
+/// window or the buffer beyond the window's destroy callback.
+pub fn lock(window: u64) -> Option<Buffer> needs { Ndk } {
+    if window == 0 { return .None }
+    // NativeActivity can start in RGB565. Keep the native dimensions but request RGBA8888.
+    if Ndk.format(window) != 1 && Ndk.geometry(window, 0, 0, 1) != 0 { return .None }
+    let out = Buffer {}
+    if Ndk.lock(window, mut out, 0) != 0 { return .None }
+    .Some(out)
+}
+
+/// Show what was written since `lock`.
+pub fn post(window: u64) -> bool needs { Ndk } { Ndk.post(window) == 0 }

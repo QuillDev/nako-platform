@@ -1,0 +1,7 @@
+/// The app thread's calls to and from `BloodView`. An app with its own view and JNI leaves this out.
+Package {
+    name: "android_jni"
+    version: "0.1.0"
+    deps: [Dep { name: "android_surface", allow_ffi: true }]
+    ffi: Ffi { symbols: ["nako_view_env", "ui_android_*", "@indirect", "ANativeWindow_fromSurface", "ANativeWindow_release", "syscall"] }
+}

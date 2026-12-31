@@ -1,11 +1,12 @@
 # Nako Platform
 
-Standalone native OS services for [Blood](https://github.com/anomalyco/blood) apps: files, links, processes, microphone and speaker audio, media playback, H.264 decoding, and system tray icons. No windowing or UI toolkit required.
+Everything specific to an operating system or browser, for [Blood](https://github.com/anomalyco/blood) apps: windows, input, files, links, processes, microphone and speaker audio, media playback, H.264 decoding, and system tray icons. No UI toolkit or renderer required.
 
-If you're building a full GUI app with windows, start with [Nako Native](https://github.com/QuillDev/nako-native) instead.
+Drawing belongs in [Nako Renderer](https://github.com/QuillDev/nako-renderer). If you're building a full GUI app, start with [Nako Native](https://github.com/QuillDev/nako-native) instead.
 
 ## What it provides
 
+- **Windows and input** in `window/`, each its own package, so an app only links what it uses: `win32`, `x11` with `x11_input` and `x11_text`, and `android` for a NativeActivity. `input` holds the events they share. `android_surface` and `android_jni` run an app inside an Android view, described in [android/view](android/view/README.md).
 - **Files, links, and processes** for interacting cleanly with the host OS.
 - **Background children** with timed waits, suspend, resume and cleanup. `Child.start` takes a program path and separate arguments. Always `defer Child.close(move child)`. On Windows 10 and later, closing the child or losing the parent ends the entire child process tree. Launch fails if Windows cannot assign the job.
 - **Windows user protection** for byte sequences using `protect_user` and `unprotect_user`. Neither function writes files.
@@ -17,9 +18,11 @@ If you're building a full GUI app with windows, start with [Nako Native](https:/
 - **PDF pages** rendered as PNGs on Linux with Ghostscript in a bubblewrap sandbox.
 - **System tray menus** for background apps and desktop utilities.
 
+On Windows, `win32.Floating` presents premultiplied RGBA frames in a transparent always-on-top window. Use `desktop_scale` before opening, `track` for clicks and drags, `present` for each frame and `Floating.close` on the opening thread.
+
 ## Use it
 
-Requires Blood 0.0.27. Add this repository as a submodule, register it as a workspace member, and depend on `nako.platform` with `allow_ffi: true`. Provide `std.Unsafe` and the host services you need at your application root.
+Requires Blood 0.0.27. Add this repository as a submodule, register it and the `window/` packages you need as workspace members, and depend on `nako.platform` with `allow_ffi: true`. Provide `std.Unsafe` and the host services you need at your application root.
 
 Check the package on its own:
 

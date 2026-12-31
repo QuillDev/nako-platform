@@ -1,0 +1,154 @@
+/// The single Java app thread owns its JNI environment. No JNI pointers leave that thread.
+namespace android_jni
+
+@repr(C) @derive(Copy)
+struct View { env: u64, class: u64 }
+pub extern service Activity {
+    @c_symbol("nako_view_env") fn base() -> std.ffi.CFn<fn()>
+    fn surface(env: u64, obj: u64) -> u64 = "ANativeWindow_fromSurface";
+    fn release(win: u64) = "ANativeWindow_release";
+}
+
+/// Bind only for the lifetime of the Java call, on its thread.
+pub fn run(env: u64, class: u64, start: () -> () from { start }) needs { std.Unsafe, Activity } {
+    let p = std.ffi.MutPtr.from_raw<View>(Activity.base().raw())
+    p.write(View { env, class })
+    defer p.write(View { env: 0, class: 0 })
+    start()
+}
+
+/// The Java VM behind an environment, or 0.
+pub fn vm(env: u64) -> u64 needs { std.Unsafe, Jni } {
+    let vm: u64 = 0
+    if Jni.vm(slot(env, 219), env, mut vm) == 0 { vm } else { 0 }
+}
+
+pub extern service Jni {
+    @indirect fn vm(f: u64, env: u64, mut vm: u64) -> i32;
+    @indirect fn exception(f: u64, env: u64) -> u8;
+    @indirect fn describe(f: u64, env: u64);
+    @indirect fn clear(f: u64, env: u64);
+    @indirect fn push(f: u64, env: u64, cap: i32) -> i32;
+    @indirect fn pop(f: u64, env: u64, result: u64) -> u64;
+    @indirect fn method(f: u64, env: u64, class: u64, name: std.ffi.CStr, signature: std.ffi.CStr) -> u64;
+    @indirect fn call_void(f: u64, env: u64, class: u64, method: u64, @ptr args: [u64]);
+    @indirect fn call_bool(f: u64, env: u64, class: u64, method: u64, @ptr args: [u64]) -> u8;
+    @indirect fn call_object(f: u64, env: u64, class: u64, method: u64, @ptr args: [u64]) -> u64;
+    @indirect fn array(f: u64, env: u64, n: i32) -> u64;
+    @indirect fn length(f: u64, env: u64, arr: u64) -> i32;
+    @indirect fn put(f: u64, env: u64, arr: u64, start: i32, n: i32, @ptr bytes: [u8]);
+    @indirect fn get(f: u64, env: u64, arr: u64, start: i32, n: i32, @ptr mut bytes: [u8]);
+}
+fn slot(owner: u64, index: u64) -> u64 needs { std.Unsafe } {
+    let table = std.ffi.Ptr.from_raw<u64>(owner).read()
+    std.ffi.Ptr.from_raw<u64>(table).read_at(index)
+}
+
+@derive(Copy) struct Call { env: u64, class: u64, method: u64 }
+priv fn threw(env: u64) -> bool needs { std.Unsafe, Jni } {
+    if Jni.exception(slot(env, 228), env) == 0 { return false }
+    Jni.describe(slot(env, 16), env)
+    Jni.clear(slot(env, 17), env)
+    true
+}
+priv fn call(name: std.ffi.CStr, signature: std.ffi.CStr) -> Option<Call> needs { std.Unsafe, Activity, Jni } {
+    let View { env, class } = std.ffi.Ptr.from_raw<View>(Activity.base().raw()).read()
+    if env == 0 { return .None }
+    let method = Jni.method(slot(env, 113), env, class, name, signature)
+    if threw(env) || method == 0 { return .None }
+    .Some(Call { env, class, method })
+}
+priv fn flag(on: bool) -> u64 { if on { 1 } else { 0 } }
+priv fn notify(name: std.ffi.CStr, on: bool) -> i32 needs { std.Unsafe, Activity, Jni } {
+    let .Some(c) = call(name, c"(Z)V") else { return 0 }
+    Jni.call_void(slot(c.env, 143), c.env, c.class, c.method, [flag(on)])
+    if threw(c.env) { 0 } else { 1 }
+}
+priv fn ask(name: std.ffi.CStr) -> bool needs { std.Unsafe, Activity, Jni } {
+    let .Some(c) = call(name, c"()Z") else { return false }
+    let yes = Jni.call_bool(slot(c.env, 119), c.env, c.class, c.method, [])
+    !threw(c.env) && yes != 0
+}
+priv fn array(env: u64, bytes: [u8]) -> u64 needs { std.Unsafe, Jni } {
+    if bytes.len() > std.i32.MAX.to_u64() { return 0 }
+    let n = bytes.len().to_i32()
+    let a = Jni.array(slot(env, 176), env, n)
+    if a != 0 && n != 0 { Jni.put(slot(env, 208), env, a, 0, n, bytes) }
+    if threw(env) { 0 } else { a }
+}
+priv fn deliver(name: std.ffi.CStr, bytes: [u8]) -> bool needs { std.Unsafe, Activity, Jni } {
+    let .Some(c) = call(name, c"([B)Z") else { return false }
+    let env = c.env
+    if Jni.push(slot(env, 19), env, 8) != 0 { let _ = threw(env); return false }
+    defer { let _ = Jni.pop(slot(env, 20), env, 0) }
+    let a = array(env, bytes)
+    if a == 0 { return false }
+    let ok = Jni.call_bool(slot(env, 119), env, c.class, c.method, [a])
+    !threw(env) && ok != 0
+}
+priv fn read(name: std.ffi.CStr) -> Option<Vec<u8>> needs { std.Unsafe, Activity, Jni } {
+    let .Some(c) = call(name, c"()[B") else { return .None }
+    let env = c.env
+    if Jni.push(slot(env, 19), env, 8) != 0 { let _ = threw(env); return .None }
+    defer { let _ = Jni.pop(slot(env, 20), env, 0) }
+    let a = Jni.call_object(slot(env, 116), env, c.class, c.method, [])
+    if threw(env) || a == 0 { return .None }
+    let n = Jni.length(slot(env, 171), env, a)
+    if threw(env) || n < 0 { return .None }
+    let out = Vec.filled<u8>(n.to_u64(), 0)
+    if n > 0 { Jni.get(slot(env, 200), env, a, 0, n, mut out.view_of_mut()) }
+    if threw(env) { .None } else { .Some(move out) }
+}
+
+pub bundle Bridge = { Activity, Jni }
+
+/// Only from the app thread, between runner turns. No UI thread waits for a response.
+pub fn receive() -> Option<Vec<u8>> needs { std.Unsafe, Bridge } {
+    read(c"next")
+}
+pub fn send(bytes: [u8]) -> bool needs { std.Unsafe, Bridge } {
+    deliver(c"postBytes", bytes)
+}
+
+pub bundle Surface = { Activity, android_surface.Native }
+
+pub fn window(env: u64, surface: u64, w: i32, h: i32, scale: f32) needs { std.Unsafe, Surface } {
+    let win = if surface == 0 { 0 } else { Activity.surface(env, surface) }
+    android_surface.window(win, w.to_u32(), h.to_u32(), scale)
+    if win != 0 { Activity.release(win) }
+}
+pub fn event(kind: i32, mods: i32, a: i32, b: i32) needs { std.Unsafe, Surface } {
+    android_surface.event(kind.to_u32(), mods.to_u32(), a, b)
+}
+
+@export("ui_android_on_field") pub fn field(active: bool) {
+    provide { std.Unsafe } { provide { Activity, Jni } { let _ = notify(c"onField", active) } }
+}
+@export("ui_android_on_secret") pub fn secret(on: bool) {
+    provide { std.Unsafe } { provide { Activity, Jni } { let _ = notify(c"onSecret", on) } }
+}
+@export("ui_android_on_tree") pub fn tree(change: [u8]) -> bool {
+    provide { std.Unsafe } { provide { Activity, Jni } { deliver(c"onTree", change) } }
+}
+@export("ui_android_on_theme") pub fn theme(on: bool) {
+    provide { std.Unsafe } { provide { Activity, Jni } { let _ = notify(c"onTheme", on) } }
+}
+@export("ui_android_on_raise") pub fn raise() {}
+@export("ui_android_on_renew") pub fn renew() {
+    provide { std.Unsafe } { provide { Activity, Jni } { let _ = notify(c"renew", true) } }
+}
+@export("ui_android_transparent") pub fn transparent() -> bool {
+    provide { std.Unsafe } { provide { Activity, Jni } { ask(c"seeThrough") } }
+}
+@export("ui_android_clipboard_read") pub fn paste(mut out: [u8]) -> u64 {
+    provide { std.Unsafe } { provide { Activity, Jni } {
+        let .Some(text) = read(c"pasted") else { return 0 }
+        if out.len() == 0 { return text.len() }
+        if text.len() > out.len() { return 0 }
+        for i in 0..text.len() { out[i] = text[i] }
+        text.len()
+    } }
+}
+@export("ui_android_clipboard_write") pub fn copy(text: [u8]) -> bool {
+    provide { std.Unsafe } { provide { Activity, Jni } { deliver(c"copy", text) } }
+}
