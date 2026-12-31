@@ -3,8 +3,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// None (headless), a Wayland wl_surface or an X11 window.
-typedef enum { UI_SURFACE_HEADLESS = 0, UI_SURFACE_WAYLAND = 1, UI_SURFACE_XCB = 2 } UiSurfaceKind;
+// None (headless), a Wayland wl_surface, an X11 window or a CAMetalLayer.
+typedef enum { UI_SURFACE_HEADLESS = 0, UI_SURFACE_WAYLAND = 1, UI_SURFACE_XCB = 2, UI_SURFACE_LAYER = 3 } UiSurfaceKind;
 typedef struct {
     UiSurfaceKind kind;
     void         *display;    // struct wl_display * or xcb_connection_t *
@@ -12,6 +12,7 @@ typedef struct {
     uint32_t      xcb_window;
     uint8_t       xcb_depth;
     void         *shm; // Wayland CPU presentation
+    void         *layer;
 } UiSurface;
 
 typedef struct UiGpu UiGpu;
@@ -37,5 +38,8 @@ void   ui_gpu_print_last(const UiGpu *g);
 typedef uint64_t (*UiShellDraw)(UiGpu *g, float scale, bool light, void *ctx);
 uint64_t ui_shell_with_drawing(uint64_t host, UiShellDraw call, void *ctx);
 // Draws one frame if the window can take it. `call` returns its time in microseconds, or 0 without a frame.
-uint64_t ui_shell_present(uint64_t host, uint64_t flags, UiShellDraw call, void *ctx);
+// `side` is the leading width in points that shows the system backdrop on macOS.
+uint64_t ui_shell_present(uint64_t host, uint64_t flags, float side, UiShellDraw call, void *ctx);
 uint64_t ui_shell_capabilities(void);
+// Set in `flags` when the frame has anything on its overlay layer.
+#define UI_SHELL_HAS_OVERLAY (1uLL << 32)
