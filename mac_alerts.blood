@@ -1,0 +1,25 @@
+/// Notification Center. Only a signed app bundle can use it.
+namespace nako.platform
+
+pub shareable extern service MacAlerts {
+    @target(os: "macos") fn show(key: [u8], title: [u8], body: [u8]) -> i32 = "platform_alert_show";
+    @target(os: "macos") fn clicked(mut key: [u8]) -> u64 = "platform_alert_take_click";
+}
+
+fn answer_mac<T: std.Portable>(asks: std.sync.Channel<T>, describe: |T| -> Alert, notify: |move Delivery| -> ()) needs { MacAlerts } {
+    let key: [u8; 512] = [0; 512]
+    loop {
+        match asks.recv_timeout(LISTEN_NS) {
+            .Ok(item) => {
+                let alert = describe(item)
+                if MacAlerts.show(std.bytes.of_str(alert.key), std.bytes.of_str(alert.title), std.bytes.of_str(alert.body)) == 0 { notify(Delivery.Failed) } else if alert.key.len() == 0 { notify(Delivery.Shown) }
+            },
+            .Err(why) => if why is .Closed { return },
+        }
+        loop {
+            let n = MacAlerts.clicked(mut key)
+            if n == 0 { break }
+            notify(Delivery.Clicked { key: std.text.from_utf8_lossy(key[0..n]), token: "" })
+        }
+    }
+}

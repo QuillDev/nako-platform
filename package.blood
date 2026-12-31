@@ -12,7 +12,8 @@ Package {
             "AppendMenuW", "GetCursorPos", "SetForegroundWindow", "TrackPopupMenu", "MsgWaitForMultipleObjectsEx",
             "PeekMessageW", "DispatchMessageW",
             "dlopen", "dlsym", "dlclose", "@indirect", "strnlen"
-            "clock_gettime", "strcmp", "strncmp", "sched_yield", "platform_media_*", "platform_voice_*"
+            "clock_gettime", "strcmp", "strncmp", "sched_yield", "platform_media_*", "platform_voice_*", "platform_alert_*"
+            "RegSetKeyValueW", "GetCurrentThreadId", "PostThreadMessageW"
             "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive", "LoadLibraryExA", "GetProcAddress", "FreeLibrary", "CoIncrementMTAUsage", "CoDecrementMTAUsage", "SHCreateMemStream"
             "nako_stream_send", "calloc", "free", "memcpy", "CloseHandle", "GetLastError", "RegGetValueW", "GetModuleFileNameW"
             "FindResourceW", "SizeofResource", "LoadResource", "LockResource", "SetFileAttributesW", "MoveFileExW"
@@ -29,7 +30,7 @@ Package {
             "waveOutGetPosition", "waveOutReset", "waveOutUnprepareHeader", "waveOutClose"
         ]
         linux: Link { libs: ["dl"] }
-        macos: Link { c_sources: ["mac_voice.m"], c_flags: ["-fobjc-arc", "-Wall", "-Wextra"], frameworks: ["AVFoundation", "AudioToolbox", "CoreFoundation"] }
+        macos: Link { c_sources: ["mac_voice.m", "mac_alerts.m"], c_flags: ["-fobjc-arc", "-Wall", "-Wextra"], frameworks: ["AVFoundation", "AudioToolbox", "CoreFoundation", "Foundation", "UserNotifications"] }
         windows: Link { libs: ["crypt32", "advapi32", "ole32", "shell32", "shlwapi", "user32", "winmm"] }
     }
 }

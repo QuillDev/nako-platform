@@ -1,0 +1,190 @@
+/// Windows toasts for an app without an installer package. A click reaches the process that showed the toast.
+namespace nako.platform
+
+priv const TOAST_MANAGER: [u32; 4] = [0x50ac103f, 0x4598d235, 0xfe98efbb, 0xd43a1a4d]
+priv const TOAST_FACTORY: [u32; 4] = [0x04124b20, 0x422982c6, 0x9efd09b1, 0x532b66d4]
+priv const XML_DOCUMENT: [u32; 4] = [0xf7f3a506, 0x42d61e87, 0xc8b8fbbc, 0x9454fa09]
+priv const XML_READER: [u32; 4] = [0x6cd0e74e, 0x4489ee65, 0x43cabf9e, 0x37a67be8]
+priv const TOAST_CLICKED: u32 = 0x8002
+/// Toasts whose clicks are still heard.
+priv const TOASTS: u64 = 64
+
+pub shareable extern service WinAlerts {
+    @target(os: "windows") fn register(root: u64, @ptr path: [u16], @ptr name: [u16], kind: u32, @ptr value: [u16], bytes: u32) -> i32 = "RegSetKeyValueW";
+    @target(os: "windows") fn thread() -> u32 = "GetCurrentThreadId";
+    @target(os: "windows") fn tell(thread: u32, kind: u32, a: u64, b: u64) -> i32 = "PostThreadMessageW";
+    @target(os: "windows") @c_symbol("platform_alert_query") fn query() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @target(os: "windows") @c_symbol("platform_alert_clicked") fn clicked() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @indirect fn make_text(f: u64, @ptr units: [u16], n: u32, @ptr mut out: [u64]) -> i32;
+    @indirect fn drop_text(f: u64, text: u64) -> i32;
+    @indirect fn factory(f: u64, name: u64, @ptr iid: [u32], @ptr mut out: [u64]) -> i32;
+    @indirect fn activate(f: u64, name: u64, @ptr mut out: [u64]) -> i32;
+    @indirect fn with(f: u64, obj: u64, value: u64) -> i32;
+    @indirect fn from(f: u64, obj: u64, value: u64, @ptr mut out: [u64]) -> i32;
+    @indirect fn setting(f: u64, obj: u64, @ptr mut out: [i32]) -> i32;
+}
+
+/// The click handler's words: vtable, lock, references, thread, toast number, then its four functions.
+@target(os: "windows") @c_fn("platform_alert_query")
+pub fn alert_query(p: u64, iid: u64, out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Win, MediaApi } {
+        if out == 0 { return -2147467261 }
+        let a = word(iid); let b = word(iid + 8)
+        // IUnknown, IAgileObject, TypedEventHandler<ToastNotification, IInspectable>.
+        let ok = (a == 0 && b == 0x46000000000000c0) || (a == 0x49e0e9cc94ea2b94 && b == 0x905b8fca64eeffc0) || (a == 0x552897d9ab54de2d && b == 0x306515fe5a10adb6)
+        let _ = Win.write_word(out, [if ok { p } else { 0 }], 8)
+        if !ok { return -2147467262 }
+        let _ = references(p, true)
+        0
+    } }
+}
+
+@target(os: "windows") @c_fn("platform_alert_clicked")
+pub fn alert_clicked(p: u64, _toast: u64, _args: u64) -> i32 {
+    provide { std.Unsafe } { provide { WinAlerts, MediaApi } { let _ = WinAlerts.tell(word(p + 24).to_u32(), TOAST_CLICKED, word(p + 32), 0); 0 } }
+}
+
+priv fn click_handler(number: u64) -> u64 needs { Win, MediaApi, WinAlerts } {
+    let p = Win.alloc(9, 8)
+    if p == 0 { return 0 }
+    let words = [p + 40, 0, 1, WinAlerts.thread().to_u64(), number, WinAlerts.query().raw(), MediaApi.stream_add().raw(), MediaApi.stream_drop_ref().raw(), WinAlerts.clicked().raw()]
+    let _ = Win.write_word(p, words, 72)
+    p
+}
+
+/// `text` for XML, without the control characters it can't hold.
+fn toast_text(text: str) -> str {
+    let kept: Vec<u8> = []
+    for i in 0..text.len() { let c = text.byte(i); if c >= ' ' || c == '\n' || c == '\t' { kept.push(c) } }
+    std.text.from_utf8_lossy(kept.view_of()).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
+fn toast_xml(alert: Alert) -> str {
+    "<toast><visual><binding template=\"ToastGeneric\"><text>${toast_text(alert.title)}</text><text>${toast_text(alert.body)}</text></binding></visual></toast>"
+}
+
+@derive(Copy)
+priv struct Toasts { core: u64 = 0, cookie: u64 = 0, make_text: u64 = 0, drop_text: u64 = 0, factory: u64 = 0, activate: u64 = 0, notifier: u64 = 0, made: u64 = 0 }
+
+priv fn Toasts.text(t: Toasts, text: str) -> u64 needs { WinAlerts } {
+    let units = wide(text)
+    let out = [0u64]
+    if WinAlerts.make_text(t.make_text, units, (units.len() - 1).to_u32(), mut out) < 0 { 0 } else { out[0] }
+}
+
+priv fn Toasts.factory_of(t: Toasts, class: str, iid: [u32]) -> u64 needs { WinAlerts } {
+    let name = t.text(class)
+    defer { let _ = WinAlerts.drop_text(t.drop_text, name) }
+    let out = [0u64]
+    if WinAlerts.factory(t.factory, name, iid, mut out) < 0 { 0 } else { out[0] }
+}
+
+priv fn part(obj: u64, iid: [u32]) -> u64 needs { MediaApi } {
+    let out = [0u64]
+    if obj == 0 || MediaApi.interface_of(method(obj, 0), obj, iid, mut out) < 0 { 0 } else { out[0] }
+}
+
+/// Names the app in the user's registry, which is what lets it show toasts.
+priv fn Toasts.open(mut t: Toasts, app: AlertApp) -> bool needs { MediaApi, WinAlerts } {
+    let path = wide("Software\\Classes\\AppUserModelId\\${app.id}")
+    let user: u64 = 0xffffffff80000001
+    let name = wide(app.name)
+    if WinAlerts.register(user, path, wide("DisplayName"), 1, name, (name.len() * 2).to_u32()) != 0 { return false }
+    if app.icon.len() > 0 {
+        let icon = wide(native_path(app.icon))
+        let _ = WinAlerts.register(user, path, wide("IconUri"), 1, icon, (icon.len() * 2).to_u32())
+    }
+    t.core = MediaApi.library(c"combase.dll", 0, 0x800)
+    if t.core == 0 { return false }
+    t.make_text = MediaApi.address(t.core, c"WindowsCreateString")
+    t.drop_text = MediaApi.address(t.core, c"WindowsDeleteString")
+    t.factory = MediaApi.address(t.core, c"RoGetActivationFactory")
+    t.activate = MediaApi.address(t.core, c"RoActivateInstance")
+    if t.make_text == 0 || t.drop_text == 0 || t.factory == 0 || t.activate == 0 { return false }
+    let out = [0u64]
+    if MediaApi.join(mut out) < 0 { return false }
+    t.cookie = out[0]
+    let manager = t.factory_of("Windows.UI.Notifications.ToastNotificationManager", TOAST_MANAGER)
+    if manager == 0 { return false }
+    defer release(manager)
+    let id = t.text(app.id)
+    defer { let _ = WinAlerts.drop_text(t.drop_text, id) }
+    out[0] = 0
+    if WinAlerts.from(method(manager, 7), manager, id, mut out) < 0 { return false }
+    t.notifier = out[0]
+    true
+}
+
+priv fn Toasts.close(mut t: Toasts) needs { MediaApi } {
+    release(t.notifier)
+    if t.cookie != 0 { let _ = MediaApi.leave(t.cookie) }
+    if t.core != 0 { let _ = MediaApi.unload(t.core) }
+    t = Toasts {}
+}
+
+/// The parsed toast, or 0.
+priv fn Toasts.document(t: Toasts, xml: str) -> u64 needs { MediaApi, WinAlerts } {
+    let class = t.text("Windows.Data.Xml.Dom.XmlDocument")
+    defer { let _ = WinAlerts.drop_text(t.drop_text, class) }
+    let out = [0u64]
+    if WinAlerts.activate(t.activate, class, mut out) < 0 { return 0 }
+    defer release(out[0])
+    let reader = part(out[0], XML_READER)
+    if reader == 0 { return 0 }
+    defer release(reader)
+    let text = t.text(xml)
+    defer { let _ = WinAlerts.drop_text(t.drop_text, text) }
+    if WinAlerts.with(method(reader, 6), reader, text) < 0 { return 0 }
+    part(out[0], XML_DOCUMENT)
+}
+
+/// Shows an alert and returns the toast, or 0. The caller releases it once its clicks no longer matter.
+priv fn Toasts.show(mut t: Toasts, alert: Alert) -> u64 needs { Win, MediaApi, WinAlerts } {
+    // An app Windows hasn't met yet has no setting, and may show toasts.
+    let setting = [0i32]
+    if WinAlerts.setting(method(t.notifier, 8), t.notifier, mut setting) >= 0 && setting[0] != 0 { return 0 }
+    let document = t.document(toast_xml(alert))
+    if document == 0 { return 0 }
+    defer release(document)
+    let factory = t.factory_of("Windows.UI.Notifications.ToastNotification", TOAST_FACTORY)
+    if factory == 0 { return 0 }
+    defer release(factory)
+    let toast = [0u64]
+    if WinAlerts.from(method(factory, 6), factory, document, mut toast) < 0 { return 0 }
+    t.made += 1
+    let handler = click_handler(t.made)
+    let token = [0u64]
+    let heard = handler != 0 && WinAlerts.from(method(toast[0], 11), toast[0], handler, mut token) >= 0
+    release(handler)
+    if !heard || WinAlerts.with(method(t.notifier, 6), t.notifier, toast[0]) < 0 { release(toast[0]); return 0 }
+    toast[0]
+}
+
+priv struct Shown { number: u64, toast: u64, key: str }
+
+fn answer_windows<T: std.Portable>(app: AlertApp, asks: std.sync.Channel<T>, describe: |T| -> Alert, notify: |move Delivery| -> ()) needs { Win, WinTray, MediaApi, WinAlerts } {
+    let t = Toasts {}
+    let ready = t.open(app)
+    defer t.close()
+    let shown: Vec<Shown> = []
+    defer { for i in 0..shown.len() { release(shown[i].toast) } }
+    let m = TrayMessage {}
+    // Asking for messages gives this thread the queue that clicks arrive on.
+    let _ = WinTray.peek(mut m, 0xffff_ffff_ffff_ffff, TOAST_CLICKED, TOAST_CLICKED, 0)
+    loop {
+        match asks.recv_timeout(LISTEN_NS) {
+            .Ok(item) => {
+                let alert = describe(item)
+                let toast = if ready { t.show(alert) } else { 0 }
+                if toast == 0 { notify(Delivery.Failed); continue }
+                if shown.len() == TOASTS { release(shown[0].toast); let _ = try shown.remove(0) }
+                shown.push(Shown { number: t.made, toast, key: alert.key.clone() })
+                if alert.key.len() == 0 { notify(Delivery.Shown) }
+            },
+            .Err(why) => if why is .Closed { return },
+        }
+        while WinTray.peek(mut m, 0xffff_ffff_ffff_ffff, TOAST_CLICKED, TOAST_CLICKED, 1) != 0 {
+            for s in shown { if s.number == m.a && s.key.len() > 0 { notify(Delivery.Clicked { key: s.key.clone(), token: "" }) } }
+        }
+    }
+}
