@@ -1,0 +1,29 @@
+namespace appkit
+
+/// An ordinary layer and the colors its pixels are in. CAMetalLayer owns its contents, so it can't show an image.
+fn bitmap_layer() -> (Object, Option<Object>) needs { AppKit, std.Unsafe } fails { Unavailable } {
+    let layer = AppKit.make(AppKit.bitmap_layer()) ?? fail Unavailable {}
+    errdefer AppKit.release(layer)
+    let space = AppKit.color_space(AppKit.srgb().read()) ?? fail Unavailable {}
+    (layer, .Some(space))
+}
+
+/// Little-endian premultiplied 0xAARRGGBB. CFDataCreate copies the complete
+/// frame before returning. The layer retains the CGImage and its backing data.
+fn bitmap(layer: Object, space: Object, pixels: [u32], w: u64, h: u64) -> bool needs { AppKit } {
+    if pixels.len() != w * h { return false }
+    let pool = AppKit.pool()
+    defer AppKit.drain(pool)
+    let data = AppKit.data(0, pixels, (pixels.len() * 4).to_i64()) ?? return false
+    defer AppKit.drop_cf(data)
+    let provider = AppKit.provider(data) ?? return false
+    defer AppKit.drop_cf(provider)
+    let image = AppKit.image(w, h, 8, 32, w * 4, space, 0x2002, provider, 0, 0, 0) ?? return false
+    defer AppKit.drop_cf(image)
+    let transaction = AppKit.transaction()
+    AppKit.begin(transaction)
+    AppKit.disable_actions(transaction, 1)
+    AppKit.contents(layer, image)
+    AppKit.commit(transaction)
+    true
+}
