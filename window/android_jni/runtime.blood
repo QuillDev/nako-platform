@@ -1,0 +1,16 @@
+/// The Blood runtime expects Linux even when the C library is Bionic.
+namespace android_jni
+
+pub extern service Libc {
+    fn syscall(number: i64, out: u64) -> i64 = "syscall";
+}
+
+// An Intel emulator reports the emulator's machine, not the ABI running our syscalls.
+pub fn uname(out: u64) -> i32 needs { std.Unsafe, Libc } {
+    if Libc.syscall(160, out) != 0 { return -1 }
+    let machine = std.ffi.MutPtr.from_raw<u8>(out + 4 * 65)
+    let arch = c"aarch64"
+    let bytes = std.ffi.Ptr.from_raw<u8>(arch.as_ptr())
+    for i in 0..8 { machine.write_at(i, bytes.read_at(i)) }
+    0
+}

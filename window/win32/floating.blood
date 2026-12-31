@@ -1,0 +1,140 @@
+/// Topmost, per-pixel transparent windows. Fully transparent pixels pass clicks through.
+namespace win32
+
+pub linear struct Floating {
+    priv window: Window
+    priv dc: u64, priv bitmap: u64, priv bits: u64, priv size: Point
+    priv bgra: Vec<u8>
+    priv gesture: Gesture = Gesture {}
+}
+
+/// Call on the window thread before creating any windows. One point is 1/96 inch.
+pub fn desktop_scale() -> f64 needs { Win } {
+    let _ = Win.follow_dpi(-4)
+    Win.dpi().to_f64() / 96.0
+}
+
+/// Open hidden. Dimensions and optional top-left position are physical pixels.
+/// Fall back to the work area's bottom right if the saved position is off-screen.
+pub fn Floating.open(class: str, title: str, width: u32, height: u32, taskbar: bool, at: Option<(i32, i32)> = .None) -> Floating needs { Win } fails { Unavailable } {
+    if !valid_size(width, height) || class.is_empty() { fail Unavailable {} }
+    let _ = Win.follow_dpi(-4)
+    let w = width.to_i32()
+    let h = height.to_i32()
+    let area = Rect {}
+    if Win.work_area(0x30, 0, mut area, 0) == 0 { fail Unavailable {} }
+    let x = area.right - w
+    let y = area.bottom - h
+    if at is .Some(pos) {
+        let cx = pos.0.to_i64() + w.to_i64() / 2
+        let cy = pos.1.to_i64() + h.to_i64() / 2
+        let center = (cy.to_u32().to_u64() << 32) | cx.to_u32().to_u64()
+        if Win.monitor(center, 0) != 0 { x = pos.0; y = pos.1 }
+    }
+    let dc = Win.new_dc(0)
+    if dc == 0 { fail Unavailable {} }
+    errdefer { let _ = Win.delete_dc(dc) }
+    let bits: u64 = 0
+    let bitmap = Win.dib(dc, Bitmap { width: w, height: -h }, 0, mut bits, 0, 0)
+    if bitmap == 0 { fail Unavailable {} }
+    errdefer { let _ = Win.delete_object(bitmap) }
+    let old = Win.select_object(dc, bitmap)
+    if old == 0 { fail Unavailable {} }
+    errdefer { let _ = Win.select_object(dc, old) }
+    if bits == 0 { fail Unavailable {} }
+    // WS_EX_LAYERED | WS_EX_TOPMOST and either APPWINDOW or TOOLWINDOW.
+    let extra: u32 = if taskbar { 0xc_0008 } else { 0x8_0088 }
+    let window = create_window(class, title, extra, 0x8008_0000, x, y, w, h)?
+    Floating { window: move window, dc, bitmap, bits, size: Point { x: w, y: h }, bgra: Vec.filled(width.to_u64() * height.to_u64() * 4, 0) }
+}
+
+pub fn Floating.close(move f: Floating) needs { Win } {
+    let Floating { window, dc, bitmap, .. } = f
+    let _ = Win.delete_dc(dc)
+    let _ = Win.delete_object(bitmap)
+    Window.close(move window)
+}
+
+fn blue_first(mut bgra: [u8], rgba: [u8]) {
+    for i in 0..rgba.len() / 4 {
+        let at = i * 4
+        bgra[at] = rgba[at + 2]
+        bgra[at + 1] = rgba[at + 1]
+        bgra[at + 2] = rgba[at]
+        bgra[at + 3] = rgba[at + 3]
+    }
+}
+
+/// Present a full frame of top-down premultiplied RGBA without taking focus.
+pub fn Floating.present(mut f: Floating, rgba: [u8]) -> bool needs { Win } {
+    if rgba.len() != f.bgra.len() { return false }
+    blue_first(mut f.bgra, rgba)
+    let _ = Win.gdi_flush()
+    let _ = Win.copy_pixels(f.bits, f.bgra, rgba.len())
+    let blend: u32 = 0x01ff_0000
+    if Win.layered(f.window.handle, 0, 0, f.size, f.dc, Point { x: 0, y: 0 }, 0, mut blend, 2) == 0 { return false }
+    let _ = Win.show(f.window.handle, 8)
+    let _ = Win.wait_screen()
+    true
+}
+
+/// Left-button behavior at a point. A grip starts dragging immediately.
+@derive(Copy)
+pub enum Hit { Body, Grip, Close }
+@derive(Copy)
+struct Gesture { held: Option<(f64, f64)> = .None, dragging: bool = false, closing: bool = false }
+@derive(Copy)
+pub struct Tracking {
+    pub x: f64, pub y: f64, pub left: i32, pub top: i32, pub dragging: bool, pub clicked: bool
+}
+
+fn Gesture.pointer(mut g: Gesture, phase: input.Phase, x: f64, y: f64, hit: Hit) -> Option<bool> {
+    if phase == .Down {
+        g.closing = hit is .Close
+        g.held = if g.closing { .None } else { .Some((x, y)) }
+        g.dragging = hit is .Grip
+    }
+    if phase == .Up || phase == .Cancel {
+        let click = phase == .Up && !g.dragging && g.held.is_some()
+        let close = phase == .Up && g.closing && hit is .Close
+        g = Gesture {}
+        if close { return .None }
+        return .Some(click)
+    }
+    .Some(false)
+}
+
+fn Gesture.drag(mut g: Gesture, x: f64, y: f64, threshold: f64) -> Option<(f64, f64)> {
+    let grab = g.held ?? return .None
+    if std.f64.hypot(x - grab.0, y - grab.1) > threshold { g.dragging = true }
+    if g.dragging { .Some(grab) } else { .None }
+}
+
+/// Pump input and follow the desktop pointer, even outside the window. All units
+/// are pixels. Report the pointer relative to the window before any drag and the
+/// desktop position after it. None means close.
+pub fn Floating.track(mut f: Floating, threshold: f64, hit: (f64, f64) -> Hit) -> Option<Tracking> needs { Win } {
+    let clicked = false
+    while f.window.next(false) is .Some(event) {
+        if event is .Close { return .None }
+        if event is .Pointer { phase, x, y, button, .. } {
+            if button != 1 && phase != .Cancel { continue }
+            let press = f.gesture.pointer(phase, x, y, hit(x, y)) ?? return .None
+            clicked = clicked || press
+        }
+    }
+    if Win.captured() != f.window.handle { f.gesture = Gesture {} }
+    let at = Point { x: 0, y: 0 }
+    let area = Rect {}
+    if Win.pointer(mut at) == 0 || Win.bounds(f.window.handle, mut area) == 0 { return .None }
+    let x = at.x.to_f64() - area.left.to_f64()
+    let y = at.y.to_f64() - area.top.to_f64()
+    if f.gesture.drag(x, y, threshold) is .Some(grab) {
+        let _ = Win.place(f.window.handle, 0, at.x - grab.0.to_i32(), at.y - grab.1.to_i32(), 0, 0, 0x15)
+        let _ = Win.bounds(f.window.handle, mut area)
+    }
+    .Some(Tracking { x, y, left: area.left, top: area.top, dragging: f.gesture.dragging, clicked })
+}
+
+/// Let another process take focus in response to the user's action.
+pub fn allow_foreground(pid: u32) -> bool needs { Win } { Win.foreground(pid) != 0 }

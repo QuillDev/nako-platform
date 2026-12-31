@@ -1,0 +1,6 @@
+/// The window an activity lends the app, with its events, keyboard, clipboard and fields. Names no renderer or UI kit.
+Package {
+    name: "android_surface"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["ui_android_*", "pthread_mutex_*", "pthread_cond_*", "ANativeWindow_acquire", "ANativeWindow_release", "clock_gettime", "realloc", "memmove"] }
+}

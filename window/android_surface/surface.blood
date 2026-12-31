@@ -1,0 +1,200 @@
+/// The activity sends input and lends us surfaces. Only the app thread draws or replaces a surface.
+namespace android_surface
+
+/// Event kinds that start here. Views send the rest.
+const TICK: u32 = 1
+const RESIZE: u32 = 2
+const MOVE: u32 = 3
+const SCROLL: u32 = 6
+const BLUR: u32 = 12
+const FOCUS: u32 = 13
+const TICK_NS: u64 = 8_333_333
+
+/// The surface in points, and pixels per point.
+@repr(C, nopad) @derive(Copy)
+pub struct View { w: u32, h: u32, scale: f32 }
+
+@repr(C) @derive(Copy)
+pub struct Event { kind: u32, mods: u32, a: i32, b: i32, t_ns: u64 }
+
+@repr(C) @derive(Copy)
+struct Time { seconds: u64, nanos: u64 }
+
+pub extern service Native {
+    // Address only: the bridge reserves 256 zeroed bytes, aligned to 8. Bionic LP64's
+    // static mutex (40 bytes) and condition (48 bytes) precede the state they guard.
+    @c_symbol("ui_android_state") fn base() -> std.ffi.CFn<fn()>
+    fn lock(mu: u64) -> i32 = "pthread_mutex_lock";
+    fn unlock(mu: u64) -> i32 = "pthread_mutex_unlock";
+    fn wake(cv: u64) -> i32 = "pthread_cond_broadcast";
+    fn wait(cv: u64, mu: u64) -> i32 = "pthread_cond_wait";
+    fn timed(cv: u64, mu: u64, until: Time) -> i32 = "pthread_cond_timedwait_monotonic_np";
+    fn clock(id: i32, mut t: Time) -> i32 = "clock_gettime";
+    fn resize(p: u64, size: u64) -> u64 = "realloc";
+    fn shift(to: u64, from: u64, bytes: u64) -> u64 = "memmove";
+    fn acquire(window: u64) = "ANativeWindow_acquire";
+    fn release(window: u64) = "ANativeWindow_release";
+    fn renew() = "ui_android_on_renew";
+    /// Whether the activity draws something behind the window.
+    fn transparent() -> bool = "ui_android_transparent";
+    fn field(active: bool) = "ui_android_on_field";
+    /// Comes before `field`. Whether the field that takes text is a password.
+    fn secret(on: bool) = "ui_android_on_secret";
+    /// What is on screen, as the changes since the last call.
+    fn tree(change: [u8]) -> bool = "ui_android_on_tree";
+    fn theme(light: bool) = "ui_android_on_theme";
+    fn raise() = "ui_android_on_raise";
+    fn paste(mut out: [u8]) -> u64 = "ui_android_clipboard_read";
+    fn copy(text: [u8]) -> bool = "ui_android_clipboard_write";
+}
+
+/// `text` and `handle` belong to whoever draws. A window is open while `text` is set.
+@repr(C) @derive(Copy)
+pub struct State {
+    queue: u64, len: u64, cap: u64
+    moved: bool, next: u64, pixels: View
+    win: u64, view: View, text: u64, handle: u64
+    cpu: bool, animating: bool, tick_at: u64
+}
+
+fn state() -> std.ffi.MutPtr<State> needs { std.Unsafe, Native } {
+    assert std.mem.size_of<State>() <= 256 - 88
+    std.ffi.MutPtr.from_raw<State>(Native.base().raw() + 88)
+}
+/// Run with the activity held off. Changes are kept.
+pub fn locked<R>(f: (mut State) -> R) -> R needs { std.Unsafe, Native } {
+    let mu = Native.base().raw()
+    let _ = Native.lock(mu)
+    let p = state()
+    let s = p.read()
+    let r = f(mut s)
+    p.write(s)
+    let _ = Native.unlock(mu)
+    r
+}
+pub fn wake() needs { Native } { let _ = Native.wake(Native.base().raw() + 40) }
+pub fn now() -> u64 needs { Native } {
+    let t = Time { seconds: 0, nanos: 0 }
+    let _ = Native.clock(1, mut t)
+    t.seconds * 1_000_000_000 + t.nanos
+}
+/// A wait gives up the mutex. Publish our changes first and reload what arrived.
+pub fn State.sleep(mut s: State, until: u64) needs { std.Unsafe, Native } {
+    let mu = Native.base().raw()
+    let p = state()
+    p.write(s)
+    if until == 0 { let _ = Native.wait(mu + 40, mu) } else {
+        let _ = Native.timed(mu + 40, mu, Time { seconds: until / 1_000_000_000, nanos: until % 1_000_000_000 })
+    }
+    s = p.read()
+}
+
+/// Adjacent moves replace one another, but a long paste must keep every character.
+pub fn State.push(mut s: State, kind: u32, mods: u32, a: i32, b: i32, at: u64) needs { std.Unsafe, Native } {
+    let e = Event { kind, mods, a, b, t_ns: at }
+    if s.len > 0 {
+        let last = std.ffi.MutPtr.from_raw<Event>(s.queue).add(s.len - 1)
+        let prev = last.read()
+        if prev.kind == kind && prev.mods == mods {
+            if kind == MOVE || kind == RESIZE || kind == TICK { last.write(e); return }
+            if kind == SCROLL { e.a = e.a.wrapping_add(prev.a); e.b = e.b.wrapping_add(prev.b); last.write(e); return }
+        }
+    }
+    if s.len == s.cap {
+        let cap = if s.cap == 0 { 64 } else { s.cap * 2 }
+        let queue = Native.resize(s.queue, cap * std.mem.size_of<Event>())
+        if queue == 0 { return }
+        s.queue = queue
+        s.cap = cap
+    }
+    std.ffi.MutPtr.from_raw<Event>(s.queue).write_at(s.len, e)
+    s.len += 1
+}
+
+pub fn event(kind: u32, mods: u32, a: i32, b: i32) needs { std.Unsafe, Native } {
+    locked { mut s => s.push(kind, mods, a, b, now()); wake() }
+}
+
+pub fn window(win: u64, w: u32, h: u32, scale: f32) needs { std.Unsafe, Native } {
+    locked { mut s =>
+        if win != 0 { Native.acquire(win) }
+        if s.moved && s.next != 0 { Native.release(s.next) }
+        s.next = win
+        s.pixels = View { w, h, scale }
+        s.moved = true
+        wake()
+        // Surface destruction waits for the app to finish with the old window.
+        if win == 0 {
+            let until = now() + 1_500_000_000
+            while s.moved && s.text != 0 && now() < until { s.sleep(until) }
+        }
+    }
+}
+
+pub fn State.resize(mut s: State) needs { std.Unsafe, Native } {
+    s.push(RESIZE, 0, (s.view.w * 16).to_i32(), (s.view.h * 16).to_i32(), now())
+}
+pub fn State.focus(mut s: State) needs { std.Unsafe, Native } { s.push(if s.win != 0 { FOCUS } else { BLUR }, 0, 0, 0, now()) }
+
+/// Whether another surface is about to take this one's place. Stop drawing to it before `take_window`.
+pub fn State.leaving(s: State) -> bool { s.moved && s.win != 0 && s.win != s.next }
+
+pub fn State.take_window(mut s: State) needs { std.Unsafe, Native } {
+    if !s.moved { return }
+    let old = s.win
+    s.win = s.next
+    s.moved = false
+    if s.win != 0 {
+        // A point spans the same number of pixels in both directions.
+        let w = std.num.max(1, std.f32.round(s.pixels.w.to_f32() / s.pixels.scale).to_u32())
+        let scale = s.pixels.w.to_f32() / w.to_f32()
+        let h = std.num.max(1, std.f32.round(s.pixels.h.to_f32() / scale).to_u32())
+        s.view = View { w, h, scale }
+        s.resize()
+        if old == 0 { s.focus() }
+    } else { s.focus() }
+    if old != 0 { Native.release(old) }
+    wake()
+}
+
+/// The activity lends its surface once, so leave it for the next window to open.
+pub fn State.give_back(mut s: State) needs { Native } {
+    if s.win == 0 { return }
+    if s.moved { Native.release(s.win) } else { s.next = s.win; s.moved = true }
+    s.win = 0
+}
+
+pub fn State.animate(mut s: State, on: bool) needs { Native } {
+    if on && !s.animating { s.tick_at = now() + TICK_NS }
+    s.animating = on
+}
+
+fn deadline(at: u64, ms: u64) -> u64 { at + std.num.min(ms, 2000) * 1_000_000 }
+pub fn wait(ms: u64) needs { std.Unsafe, Native } {
+    if ms != 0 { locked { mut s => s.sleep(deadline(now(), ms)) } }
+}
+
+/// Sleep until there is an event, a surface or an animation tick, for at most `ms`. Returns when the tick came.
+pub fn State.rest(mut s: State, ms: u64) -> Option<u64> needs { std.Unsafe, Native } {
+    let at = now()
+    let ticks = s.animating && s.win != 0
+    let until = deadline(at, if s.win == 0 && ms > 0 { 500 } else { ms })
+    if ticks { until = std.num.min(until, s.tick_at) }
+    while s.len == 0 && !s.moved && at < until { s.sleep(until); at = now() }
+    if ticks && at >= s.tick_at { .Some(at) } else { .None }
+}
+pub fn State.tick(mut s: State, at: u64) needs { std.Unsafe, Native } {
+    s.push(TICK, 0, 0, 0, at)
+    s.tick_at = at + TICK_NS
+}
+
+/// Hand over the oldest events, `most` at a time.
+pub fn State.read(mut s: State, most: u64, each: |u64, Event| -> () from { each }) -> u64 needs { std.Unsafe, Native } {
+    let n = std.num.min(s.len, most)
+    if n == 0 { return 0 }
+    let queue = std.ffi.Ptr.from_raw<Event>(s.queue)
+    for i in 0..n { each(i, queue.read_at(i)) }
+    s.len -= n
+    if s.len != 0 { let _ = Native.shift(s.queue, queue.add(n).raw(), s.len * std.mem.size_of<Event>()) }
+    n
+}
