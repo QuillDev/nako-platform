@@ -1,0 +1,6 @@
+/// Events and keys that native window shells send, and the C headers they share.
+Package {
+    name: "shell"
+    version: "0.1.0"
+    caps: []
+}

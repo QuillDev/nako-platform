@@ -1,0 +1,76 @@
+/// What a native window sends and is told. Numbers and layouts match `ui`'s host ABI.
+namespace shell
+
+@repr(C, nopad) @derive(Copy)
+pub struct Event {
+    kind: u32
+    /// Held keys in the low bits, and per kind what `window_abi.h` packs above them.
+    mods: u32
+    /// Positions and sizes are in sixteenths of a point.
+    a: i32, b: i32
+    /// Monotonic nanoseconds.
+    t_ns: u64
+}
+
+@repr(C, nopad) @derive(Copy)
+pub struct Node {
+    id: u64, parent: u64
+    x: f32, y: f32, w: f32, h: f32
+    label_at: u32, label_len: u32, value_at: u32, value_len: u32
+    place: u32, of: u32
+    role: u8, flags: u8, reserved: u16, pad: u32
+}
+
+pub const CHECKED: u8 = 1
+pub const SWITCH: u8 = 9
+
+pub const EV_TICK: u32 = 1
+pub const EV_RESIZE: u32 = 2
+pub const EV_MOVE: u32 = 3
+pub const EV_DOWN: u32 = 4
+pub const EV_UP: u32 = 5
+pub const EV_SCROLL: u32 = 6
+pub const EV_KEY: u32 = 7
+pub const EV_TEXT: u32 = 8
+pub const EV_MENU: u32 = 9
+pub const EV_QUIT: u32 = 10
+pub const EV_HOTKEY: u32 = 11
+pub const EV_BLUR: u32 = 12
+pub const EV_FOCUS: u32 = 13
+pub const EV_MODS: u32 = 14
+pub const EV_PREEDIT: u32 = 15
+pub const EV_COMMIT: u32 = 16
+pub const EV_A11Y_ACTION: u32 = 17
+pub const EV_KEY_UP: u32 = 18
+pub const COMMIT_COMPOSED: u32 = 1
+pub const MOD_REPEAT: u32 = 16
+pub const WHEEL_PRECISE: u32 = 0x00400000
+pub const WHEEL_TOUCH: u32 = 0x00800000
+pub const BUTTON_SHIFT: u32 = 16
+pub const HOST_KEY_TAB: i32 = 9
+pub const HOST_KEY_ENTER: i32 = 13
+pub const HOST_KEY_ESCAPE: i32 = 27
+pub const HOST_KEY_SPACE: i32 = 32
+pub const HOST_KEY_BACKSPACE: i32 = 127
+pub const HOST_KEY_UP: i32 = 63232
+pub const HOST_KEY_DOWN: i32 = 63233
+pub const HOST_KEY_LEFT: i32 = 63234
+pub const HOST_KEY_RIGHT: i32 = 63235
+pub const HOST_KEY_F1: i32 = 63236
+pub const HOST_KEY_F2: i32 = 63237
+pub const HOST_KEY_F3: i32 = 63238
+pub const HOST_KEY_F4: i32 = 63239
+pub const HOST_KEY_F5: i32 = 63240
+pub const HOST_KEY_F6: i32 = 63241
+pub const HOST_KEY_F7: i32 = 63242
+pub const HOST_KEY_F8: i32 = 63243
+pub const HOST_KEY_F9: i32 = 63244
+pub const HOST_KEY_F10: i32 = 63245
+pub const HOST_KEY_F11: i32 = 63246
+pub const HOST_KEY_F12: i32 = 63247
+pub const HOST_KEY_DELETE: i32 = 63272
+pub const HOST_KEY_HOME: i32 = 63273
+pub const HOST_KEY_END: i32 = 63275
+pub const HOST_KEY_PAGE_UP: i32 = 63276
+pub const HOST_KEY_PAGE_DOWN: i32 = 63277
+pub const EV_REOPEN: u32 = 19

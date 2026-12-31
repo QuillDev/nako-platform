@@ -1,0 +1,203 @@
+/// The shell holds the window lock while it lends this queue to Blood. A full
+/// ring keeps one slot free so head == tail always means empty.
+namespace linux_shell
+
+@repr(C, nopad)
+pub struct Inbox {
+    ring: [shell.Event; 256]
+    head: u32, tail: u32
+    pending: u32, mods: u32, at: u64
+    repaint: u32, drained_resize: u32
+}
+
+priv fn event(kind: u32, mods: u32, a: i32, b: i32, at: u64) -> shell.Event {
+    shell.Event { kind, mods, a, b, t_ns: at }
+}
+
+priv fn next(i: u32) -> u32 { (i + 1) % 256 }
+
+// Never evict an unknown event (it could be a one-shot wake), an IME clear
+// or commit, or a release. Prefer losing motion over a discrete action.
+priv fn rank(e: shell.Event) -> u32 {
+    match e.kind {
+        shell.EV_TICK | shell.EV_MOVE | shell.EV_SCROLL => 1
+        shell.EV_PREEDIT => if e.mods == 0 { 0 } else { 1 }
+        shell.EV_KEY | shell.EV_TEXT | shell.EV_DOWN | shell.EV_HOTKEY | shell.EV_A11Y_ACTION => 2
+        shell.EV_MENU | shell.EV_BLUR | shell.EV_FOCUS | shell.EV_MODS => 3
+        _ => 0
+    }
+}
+
+priv fn Inbox.make_room(mut q: Inbox, kind: u32) -> bool {
+    if kind != shell.EV_UP && kind != shell.EV_KEY_UP && kind != shell.EV_COMMIT && kind != shell.EV_REOPEN { return false }
+    let best: u32 = 4
+    let at = q.head
+    let i = q.head
+    while i != q.tail {
+        let r = rank(q.ring[i.to_u64()])
+        if r != 0 && r < best { best = r; at = i; if r == 1 { break } }
+        i = next(i)
+    }
+    if best == 4 { return false }
+    while next(at) != q.tail {
+        q.ring[at.to_u64()] = q.ring[next(at).to_u64()]
+        at = next(at)
+    }
+    q.tail = at
+    true
+}
+
+priv fn Inbox.latch(mut q: Inbox, e: shell.Event) {
+    q.pending = 1
+    q.mods = q.mods | e.mods
+    q.at = std.num.max(q.at, e.t_ns)
+}
+
+priv fn Inbox.flush(mut q: Inbox) {
+    if q.pending == 0 || next(q.tail) == q.head { return }
+    q.ring[q.tail.to_u64()] = event(shell.EV_QUIT, q.mods, 0, 0, q.at)
+    q.tail = next(q.tail)
+    q.pending = 0
+    q.mods = 0
+    q.at = 0
+}
+
+priv fn merges(prev: shell.Event, e: shell.Event) -> bool {
+    if prev.kind != e.kind || prev.mods != e.mods { return false }
+    e.kind == shell.EV_RESIZE || e.kind == shell.EV_MOVE || (e.kind == shell.EV_TICK && prev.a == e.a && prev.b == e.b)
+}
+
+@target(os: "linux") @export("blood_linux_enqueue")
+pub fn enqueue(mut q: Inbox, e: shell.Event) -> u32 {
+    let last = ((q.tail + 255) % 256).to_u64()
+    if q.head != q.tail && merges(q.ring[last], e) {
+        q.ring[last] = e
+    } else {
+        if e.kind == shell.EV_QUIT && (q.pending != 0 || next(q.tail) == q.head) { q.latch(e); return 1 }
+        if next(q.tail) == q.head && !q.make_room(e.kind) { return 0 }
+        q.ring[q.tail.to_u64()] = e
+        q.tail = next(q.tail)
+    }
+    1
+}
+
+@target(os: "linux") @export("blood_linux_adopt_inbox")
+pub fn adopt_inbox(mut q: Inbox) {
+    while q.head != q.tail {
+        let e = q.ring[q.head.to_u64()]
+        if e.kind == shell.EV_QUIT { q.latch(e) }
+        q.head = next(q.head)
+    }
+    q.flush()
+}
+
+@target(os: "linux") @export("blood_linux_drain")
+pub fn drain(mut q: Inbox, mut out: [shell.Event], w: u32, h: u32, dead: u32, visible: u32, now: u64) -> u64 {
+    let n: u64 = 0
+    q.flush()
+    q.drained_resize = 0
+    while q.head != q.tail && n < out.len() {
+        let e = q.ring[q.head.to_u64()]
+        if e.kind == shell.EV_RESIZE && e.mods == 0 { q.drained_resize = 1 }
+        out[n] = e
+        n += 1
+        q.head = next(q.head)
+    }
+    if q.pending != 0 {
+        q.flush()
+        if n < out.len() {
+            out[n] = q.ring[q.head.to_u64()]
+            n += 1
+            q.head = next(q.head)
+        }
+    }
+    if q.repaint == 0 { return n }
+    if dead != 0 || w == 0 || h == 0 { q.repaint = 0; return n }
+    let a = (w * 16).to_i32()
+    let b = (h * 16).to_i32()
+    let resized = false
+    for i in 0..n {
+        if out[i].kind == shell.EV_RESIZE { out[i].a = a; out[i].b = b; resized = true }
+    }
+    if q.head == q.tail {
+        if resized || visible == 0 { q.repaint = 0 }
+        else if n < out.len() { out[n] = event(shell.EV_RESIZE, 0, a, b, now); n += 1; q.repaint = 0 }
+    }
+    n
+}
+
+priv fn named(sym: u32) -> i32 {
+    if sym >= 0xffbe && sym <= 0xffc9 { return shell.HOST_KEY_F1 + (sym - 0xffbe).to_i32() }
+    match sym {
+        0xff09 | 0xfe20 => shell.HOST_KEY_TAB
+        0xff0d | 0xff8d => shell.HOST_KEY_ENTER
+        0xff1b => shell.HOST_KEY_ESCAPE
+        0xff08 => shell.HOST_KEY_BACKSPACE
+        32 => shell.HOST_KEY_SPACE
+        0xff52 => shell.HOST_KEY_UP
+        0xff54 => shell.HOST_KEY_DOWN
+        0xff51 => shell.HOST_KEY_LEFT
+        0xff53 => shell.HOST_KEY_RIGHT
+        0xffff | 0xff9f => shell.HOST_KEY_DELETE
+        0xff50 | 0xff95 => shell.HOST_KEY_HOME
+        0xff57 | 0xff9c => shell.HOST_KEY_END
+        0xff55 | 0xff9a => shell.HOST_KEY_PAGE_UP
+        0xff56 | 0xff9b => shell.HOST_KEY_PAGE_DOWN
+        _ => 0
+    }
+}
+
+// Ctrl is primary, Super is bit 3. Return 1 for the shell's fullscreen action.
+@target(os: "linux") @export("blood_linux_key")
+pub fn key(sym: u32, scalar: u32, text: u32, mods: u32, repeat: u32, at: u64, mut out: shell.Event) -> u32 {
+    let chord = mods & 9
+    let bits = mods | (if repeat != 0 { shell.MOD_REPEAT } else { 0 })
+    let code = named(sym)
+    if chord == 1 && (sym == 'q' || sym == 'Q') {
+        out = event(shell.EV_QUIT, 0, 0, 0, at)
+    } else if (code == shell.HOST_KEY_F11 && mods == 0) || (chord == 9 && (sym == 'f' || sym == 'F')) {
+        return 1
+    } else if code != 0 {
+        out = event(shell.EV_KEY, bits, code, 0, at)
+    } else if chord != 0 {
+        let c = if scalar >= 'A' && scalar <= 'Z' { scalar + 32 } else { scalar }
+        if c >= 32 && c < 0xf700 { out = event(shell.EV_KEY, bits, c.to_i32(), 0, at) }
+    } else if text >= 32 && text != 127 && (text < 0xd800 || text > 0xdfff) && (text < 0xf700 || text > 0xf8ff) && text <= 0x10ffff {
+        out = event(shell.EV_TEXT, bits, 0, text.to_i32(), at)
+    }
+    0
+}
+
+priv fn sixteenths(v: f64) -> i32 {
+    if !std.f64.is_finite(v) { return 0 }
+    std.f64.round(std.f64.clamp(v * 16.0, -160_000_000.0, 160_000_000.0)).to_i32()
+}
+
+@target(os: "linux") @export("blood_linux_point")
+pub fn point(kind: u32, button: u32, x: f64, y: f64, at: u64, mut out: shell.Event) {
+    out = event(kind, button << shell.BUTTON_SHIFT, sixteenths(x), sixteenths(y), at)
+}
+
+// Wayland counts positive motion down. Without a discrete count, ten points
+// stand for one wheel notch. X11 supplies just the discrete count.
+@target(os: "linux") @export("blood_linux_wheel")
+pub fn wheel(fine: u32, steps: i32, delta: f64, at: u64, mut out: shell.Event) {
+    let notches = if steps != 0 { steps.to_f64() } else { delta / 10.0 }
+    let dy = if fine != 0 { -delta } else { -notches * 120.0 }
+    out = event(shell.EV_SCROLL, if fine != 0 { shell.WHEEL_PRECISE } else { 0 }, 0, sixteenths(dy), at)
+}
+
+@target(os: "linux") @export("blood_linux_script")
+pub fn script(step: u32, limit: u32, w: u32, h: u32, mut out: shell.Event) {
+    let at: u64 = 1_000_000_000 + step.to_u64() * 8_333_333
+    out = match step {
+        0 => event(shell.EV_MOVE, 0, (w * 8).to_i32(), (h * 8).to_i32(), at)
+        1 => event(shell.EV_KEY, 0, shell.HOST_KEY_TAB, 0, at)
+        2 => event(shell.EV_KEY, 0, shell.HOST_KEY_SPACE, 0, at)
+        3 => event(shell.EV_KEY, 0, shell.HOST_KEY_RIGHT, 0, at)
+        4 => event(shell.EV_KEY, 0, shell.HOST_KEY_DOWN, 0, at)
+        5 => event(shell.EV_TEXT, 0, 0, 'a', at)
+        6 => event(shell.EV_KEY, 9, 'f', 0, at)
+        _ => event(if step < limit { shell.EV_TICK } else { shell.EV_QUIT }, 0, 0, 0, at)
+    }
+}
