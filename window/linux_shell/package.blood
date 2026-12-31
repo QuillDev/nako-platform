@@ -1,0 +1,14 @@
+/// Wayland and X11 windows with input, clipboard, drops and accessibility. The caller draws, through `shell/drawing.h`.
+Package {
+    name: "linux_shell"
+    version: "0.1.0"
+    deps: [Dep { name: "shell" }]
+    ffi: Ffi {
+        symbols: ["blood_linux_*", "@indirect"]
+        linux: Link {
+            c_sources: ["shell_linux.c", "a11y_linux.c", "protocols_linux.c"]
+            c_flags: ["-std=c23"]
+            libs: ["optional=wayland-client", "optional=xkbcommon", "optional=xcb", "optional=xcb-randr", "optional=dbus-1"]
+        }
+    }
+}
