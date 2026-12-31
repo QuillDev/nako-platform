@@ -1,0 +1,2 @@
+/// The shell is all Objective-C. It answers the `blood_ui_*` window calls directly.
+namespace mac_shell

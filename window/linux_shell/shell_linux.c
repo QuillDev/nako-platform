@@ -692,7 +692,8 @@ uint64_t ui_shell_with_drawing(uint64_t host, UiShellDraw call, void *ctx) {
     return s && s->gpu ? call(s->gpu, effective_scale(s), s->theme_light, ctx) : 0uLL;
 }
 
-uint64_t ui_shell_present(uint64_t host, uint64_t flags, UiShellDraw call, void *ctx) {
+uint64_t ui_shell_present(uint64_t host, uint64_t flags, float side, UiShellDraw call, void *ctx) {
+    (void)side;
     BORROW_SHELL(s, host);
     if (!s || !s->gpu || atomic_load_explicit(&s->dead, memory_order_acquire) || ui_shell_core_is_closing(&s->core)) return 0;
     bool offscreen_only = (flags & UI_PRESENT_OFFSCREEN) != 0uLL;
@@ -1416,7 +1417,7 @@ uint64_t blood_linux_close(uint64_t host) {
 // Unified WindowHost ABI (blood_ui_*, headless build without Wayland/XCB headers).
 uint64_t ui_shell_capabilities(void) { return 0uLL; }
 uint64_t ui_shell_with_drawing(uint64_t host, UiShellDraw call, void *ctx) { (void)host; (void)call; (void)ctx; return 0uLL; }
-uint64_t ui_shell_present(uint64_t host, uint64_t flags, UiShellDraw call, void *ctx) { (void)host; (void)flags; (void)call; (void)ctx; return 0uLL; }
+uint64_t ui_shell_present(uint64_t host, uint64_t flags, float side, UiShellDraw call, void *ctx) { (void)host; (void)flags; (void)side; (void)call; (void)ctx; return 0uLL; }
 uint64_t blood_ui_now_ns(void) { return 0uLL; }
 uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t title_len, uint64_t kind) {
     return blood_linux_open_kind(w, h, title, title_len, kind);

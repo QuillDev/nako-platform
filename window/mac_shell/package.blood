@@ -1,0 +1,12 @@
+/// The AppKit windows a UI kit draws in, with input, menus, glass, input methods and accessibility. The caller draws, through `shell/drawing.h`.
+Package {
+    name: "mac_shell"
+    version: "0.1.0"
+    ffi: Ffi {
+        macos: Link {
+            c_sources: ["window.m", "a11y_mac.m"]
+            c_flags: ["-std=c23", "-fobjc-arc", "-Wno-nullability-completeness"]
+            frameworks: ["AppKit", "QuartzCore", "CoreGraphics", "Carbon"]
+        }
+    }
+}
