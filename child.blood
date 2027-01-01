@@ -92,6 +92,12 @@ pub fn Child.yield_to_others(c: Child, on: bool) -> bool needs { Win, ProcessApi
     }
 }
 
+/// The IDs of every process the child started, on Windows.
+pub fn Child.programs(c: Child) -> Vec<u32> needs { Win } {
+    if c.done { return [] }
+    match c.running { .Windows { job, .. } => if std.os.target() is .Windows { members(job) } else { [] }, .Unix(_) => [] }
+}
+
 /// The processes in a job, up to 256.
 fn members(job: u64) -> Vec<u32> needs { Win } {
     // JOBOBJECT_BASIC_PROCESS_ID_LIST: two 32-bit counts, then pointer-sized IDs.
