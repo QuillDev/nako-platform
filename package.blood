@@ -18,7 +18,7 @@ Package {
             "nako_stream_send", "calloc", "free", "memcpy", "CloseHandle", "GetLastError", "RegGetValueW", "GetModuleFileNameW"
             "FindResourceW", "SizeofResource", "LoadResource", "LockResource", "SetFileAttributesW", "MoveFileExW"
             "CreateJobObjectW", "SetInformationJobObject", "InitializeProcThreadAttributeList", "UpdateProcThreadAttribute", "DeleteProcThreadAttributeList"
-            "GetExitCodeProcess", "CryptProtectData", "CryptUnprotectData"
+            "GetExitCodeProcess", "SetPriorityClass", "CryptProtectData", "CryptUnprotectData"
             "CopyFileW", "DeleteFileW", "CreateProcessW", "__acrt_iob_func", "_wfreopen", "setvbuf"
             "_fileno", "_get_osfhandle", "SetStdHandle", "CoCreateInstance", "CoInitializeEx", "CoUninitialize", "ShellExecuteW"
             "ILCreateFromPathW", "ILFree", "SHOpenFolderAndSelectItems", "SHGetKnownFolderPath", "CoTaskMemFree", "wcsnlen"

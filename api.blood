@@ -23,12 +23,15 @@ pub shareable extern service Win {
     @target(os: "windows") fn delete(@ptr path: [u16]) -> i32 = "DeleteFileW";
     @target(os: "windows") fn module(@ptr name: [u16]) -> u64 = "GetModuleHandleW";
     @target(os: "windows") fn address(lib: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress";
+    @target(os: "windows") fn library(name: std.ffi.CStr, file: u64, flags: u32) -> u64 = "LoadLibraryExA";
+    @target(os: "windows") fn unload(lib: u64) -> i32 = "FreeLibrary";
     @target(os: "windows") fn new_job(security: u64, name: u64) -> u64 = "CreateJobObjectW";
     @target(os: "windows") fn limit_job(job: u64, kind: u32, @ptr info: [u64], bytes: u32) -> i32 = "SetInformationJobObject";
     @target(os: "windows") fn attributes_start(list: u64, count: u32, flags: u32, mut size: u64) -> i32 = "InitializeProcThreadAttributeList";
     @target(os: "windows") fn attributes_put(list: u64, flags: u32, kind: u64, value: u64, bytes: u64, previous: u64, size: u64) -> i32 = "UpdateProcThreadAttribute";
     @target(os: "windows") fn attributes_end(list: u64) = "DeleteProcThreadAttributeList";
     @target(os: "windows") fn exit_code(child: u64, mut code: u32) -> i32 = "GetExitCodeProcess";
+    @target(os: "windows") fn priority(child: u64, class: u32) -> i32 = "SetPriorityClass";
     @target(os: "windows") fn seal(@ptr data: [u64], label: u64, salt: u64, reserved: u64, prompt: u64, flags: u32, @ptr mut out: [u64]) -> i32 = "CryptProtectData";
     @target(os: "windows") fn unseal(@ptr data: [u64], label: u64, salt: u64, reserved: u64, prompt: u64, flags: u32, @ptr mut out: [u64]) -> i32 = "CryptUnprotectData";
     @target(os: "windows") fn start(@ptr exe: [u16], @ptr mut line: [u16], process: u64, thread: u64, inherit: i32, flags: u32, env: u64, cwd: u64, @ptr startup: [u64], @ptr mut made: [u64]) -> i32 = "CreateProcessW";
@@ -91,4 +94,5 @@ pub shareable extern service Win {
 
 pub shareable extern service ProcessApi {
     @indirect fn process_action(f: u64, child: u64) -> i32;
+    @indirect fn graphics_priority(f: u64, child: u64, class: i32) -> i32;
 }

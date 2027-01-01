@@ -45,6 +45,24 @@ pub fn Child.pause(c: Child, stop: bool) -> bool needs { Win, ProcessApi, std.sy
     }
 }
 
+/// On Windows, give other programs the processor and graphics card first, or go back to normal.
+/// False until the child starts using the graphics card, so ask again.
+pub fn Child.yield_to_others(c: Child, on: bool) -> bool needs { Win, ProcessApi } {
+    if c.done || !(std.os.target() is .Windows) { return false }
+    match c.running {
+        .Windows { handle, .. } => {
+            let processor = Win.priority(handle, if on { 0x40 } else { 0x20 }) != 0 // IDLE or NORMAL_PRIORITY_CLASS
+            let lib = Win.library(c"gdi32.dll", 0, 0x800) // LOAD_LIBRARY_SEARCH_SYSTEM32
+            if lib == 0 { return false }
+            defer { let _ = Win.unload(lib) }
+            let graphics = Win.address(lib, c"D3DKMTSetProcessSchedulingPriorityClass")
+            // D3DKMT_SCHEDULINGPRIORITYCLASS_IDLE or NORMAL.
+            processor && graphics != 0 && ProcessApi.graphics_priority(graphics, handle, if on { 0 } else { 2 }) == 0
+        }
+        .Unix(_) => false
+    }
+}
+
 /// None while running, then true on a clean exit or false on any other exit.
 pub fn Child.wait(mut c: Child, ms: u32) -> Option<bool> needs { Win } fails { ProcessError } {
     if c.done { fail ProcessError {} }
