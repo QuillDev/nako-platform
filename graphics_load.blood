@@ -6,14 +6,29 @@ pub shareable extern service Nvml {
     @indirect fn device(f: u64, index: u32, mut device: u64) -> i32;
     @indirect fn load(f: u64, device: u64, @ptr mut percent: [u32]) -> i32;
     @indirect fn memory(f: u64, device: u64, @ptr mut bytes: [u64]) -> i32;
+    @indirect fn programs(f: u64, device: u64, @ptr mut samples: [u64], mut count: u32, since: u64) -> i32;
 }
 
 /// Share of recent time the card was working, and its unused memory in bytes.
 @derive(Copy)
 pub struct GraphicsLoad { pub percent: u32, pub free: u64 }
 
+/// Share of recent time one program kept the card working.
+@derive(Copy)
+pub struct ProgramLoad { pub id: u32, pub percent: u32 }
+
+/// The card's load, and each program's part since an earlier look. Pass `at` to the next look.
+pub struct GraphicsUse { pub load: GraphicsLoad, pub programs: Vec<ProgramLoad>, pub at: u64 }
+
 /// None without Windows, an NVIDIA card or a readable driver.
 pub fn graphics_load() -> Option<GraphicsLoad> needs { Nvml, Win } {
+    if look(.None) is .Some(u) { .Some(u.load) } else { .None }
+}
+
+/// None when `graphics_load` is, or when the driver won't tell programs apart. Programs that did nothing are left out.
+pub fn graphics_use(since: u64) -> Option<GraphicsUse> needs { Nvml, Win } { look(.Some(since)) }
+
+fn look(since: Option<u64>) -> Option<GraphicsUse> needs { Nvml, Win } {
     if !(std.os.target() is .Windows) { return .None }
     let lib = Win.library(c"nvml.dll", 0, 0x800) // LOAD_LIBRARY_SEARCH_SYSTEM32
     if lib == 0 { return .None }
@@ -23,11 +38,26 @@ pub fn graphics_load() -> Option<GraphicsLoad> needs { Nvml, Win } {
     let find = Win.address(lib, c"nvmlDeviceGetHandleByIndex_v2")
     let busy = Win.address(lib, c"nvmlDeviceGetUtilizationRates")
     let room = Win.address(lib, c"nvmlDeviceGetMemoryInfo")
+    let split = Win.address(lib, c"nvmlDeviceGetProcessUtilization")
     if start == 0 || stop == 0 || find == 0 || busy == 0 || room == 0 || Nvml.start(start) != 0 { return .None }
     defer { let _ = Nvml.start(stop) }
     let device: u64 = 0
     let percent: [u32; 2] = [0; 2] // Card, then memory bus.
     let bytes: [u64; 3] = [0; 3] // Total, free, used.
     if Nvml.device(find, 0, mut device) != 0 || Nvml.load(busy, device, mut percent) != 0 || Nvml.memory(room, device, mut bytes) != 0 { return .None }
-    .Some(GraphicsLoad { percent: percent[0], free: bytes[1] })
+    let seen = GraphicsUse { load: GraphicsLoad { percent: percent[0], free: bytes[1] }, programs: [], at: since ?? 0 }
+    if since is .None { return .Some(move seen) }
+    if split == 0 { return .None }
+    // Each is a program ID, a time in microseconds, card and memory bus percent, then encoder and decoder percent.
+    let samples: [u64; 1024] = [0; 1024]
+    let count: u32 = 256
+    let said = Nvml.programs(split, device, mut samples, mut count, seen.at)
+    if said == 6 { return .Some(move seen) } // NVML_ERROR_NOT_FOUND: nothing ran.
+    if said != 0 { return .None }
+    for i in 0..count.to_u64() {
+        let part = (samples[i * 4 + 2] & 0xffff_ffff).to_u32()
+        if samples[i * 4 + 1] > seen.at { seen.at = samples[i * 4 + 1] }
+        if part > 0 { seen.programs.push(ProgramLoad { id: (samples[i * 4] & 0xffff_ffff).to_u32(), percent: part }) }
+    }
+    .Some(move seen)
 }
