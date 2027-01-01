@@ -53,8 +53,8 @@ pub fn restart() -> bool needs { Win } {
 }
 
 /// Run the program directly. Do not involve a command interpreter or inherit handles.
-fn start_win(exe: str, args: Vec<str>, job: u64) -> Option<u64> needs { Win } {
-    if !valid(exe) || exe.contains("\"") { return .None }
+fn start_win(exe: str, args: Vec<str>, job: u64, folder: str = "", log: str = "") -> Option<u64> needs { Win } {
+    if !valid(exe) || exe.contains("\"") || folder.contains("\0") || log.contains("\0") { return .None }
     let command = std.sys.win_build_command_line(exe, args)
     if command.contains("\0") { return .None }
     let line = wide(command)
@@ -67,26 +67,43 @@ fn start_win(exe: str, args: Vec<str>, job: u64) -> Option<u64> needs { Win } {
         // PROC_THREAD_ATTRIBUTE_JOB_LIST assigns the job inside CreateProcess.
         // Even a suspended child could be orphaned by a later AssignProcessToJobObject.
         let bytes: u64 = 0
-        let _ = Win.attributes_start(0, 1, 0, mut bytes)
+        let count: u32 = if log == "" { 1 } else { 2 }
+        let _ = Win.attributes_start(0, count, 0, mut bytes)
         if bytes == 0 { return .None }
-        let list = Win.alloc(1, bytes + 8)
+        let list = Win.alloc(1, bytes + 16)
         if list == 0 { return .None }
         defer Win.free(list)
         let value = list + bytes
         let _ = Win.write_word(value, [job], 8)
-        if Win.attributes_start(list, 1, 0, mut bytes) == 0 { return .None }
+        if Win.attributes_start(list, count, 0, mut bytes) == 0 { return .None }
         defer Win.attributes_end(list)
         if Win.attributes_put(list, 0, 0x2000d, value, 8, 0, 0) == 0 { return .None }
         startup[13] = list
+        // FILE_APPEND_DATA | SYNCHRONIZE, shared, OPEN_ALWAYS.
+        let file = if log == "" { 0 } else { Win.create_file(wide(log), 0x10_0004, 3, Attributes { descriptor: 0, inherit: 1 }, 4, 128, 0) }
+        if file == 0xffff_ffff_ffff_ffff { return .None }
+        defer { if file != 0 { let _ = Win.close(file) } }
+        if file != 0 {
+            // PROC_THREAD_ATTRIBUTE_HANDLE_LIST lets the child inherit the log and nothing else.
+            let _ = Win.write_word(value + 8, [file], 8)
+            if Win.attributes_put(list, 0, 0x20002, value + 8, 8, 0, 0) == 0 { return .None }
+            startup[7] = 0x100 << 32 // STARTF_USESTDHANDLES
+            startup[11] = file
+            startup[12] = file
+        }
         flags = 0x0808_0000 // CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT
-        return create_win(exe, mut line, flags, startup)
+        return create_win(exe, mut line, flags, startup, folder, file != 0)
     }
     create_win(exe, mut line, flags, startup)
 }
 
-priv fn create_win(exe: str, mut line: [u16], flags: u32, startup: [u64]) -> Option<u64> needs { Win } {
+priv fn create_win(exe: str, mut line: [u16], flags: u32, startup: [u64], folder: str = "", inherit: bool = false) -> Option<u64> needs { Win } {
     let made: [u64; 3] = [0; 3]
-    if Win.start(wide(exe), mut line, 0, 0, 0, flags, 0, 0, startup, mut made) == 0 { return .None }
+    let path = wide(folder)
+    let cwd = if folder == "" { 0 } else { Win.alloc(path.len(), 2) }
+    defer Win.free(cwd)
+    if cwd != 0 { let _ = Win.write_wide(cwd, path, path.len() * 2) }
+    if Win.start(wide(exe), mut line, 0, 0, if inherit { 1 } else { 0 }, flags, 0, cwd, startup, mut made) == 0 { return .None }
     let _ = Win.close(made[1])
     .Some(made[0])
 }

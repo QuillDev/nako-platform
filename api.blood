@@ -31,6 +31,10 @@ pub shareable extern service Win {
     @target(os: "windows") fn attributes_put(list: u64, flags: u32, kind: u64, value: u64, bytes: u64, previous: u64, size: u64) -> i32 = "UpdateProcThreadAttribute";
     @target(os: "windows") fn attributes_end(list: u64) = "DeleteProcThreadAttributeList";
     @target(os: "windows") fn exit_code(child: u64, mut code: u32) -> i32 = "GetExitCodeProcess";
+    @target(os: "windows") fn query_job(job: u64, kind: u32, @ptr mut info: [u64], bytes: u32, used: u64) -> i32 = "QueryInformationJobObject";
+    @target(os: "windows") fn open_process(access: u32, inherit: i32, id: u32) -> u64 = "OpenProcess";
+    @target(os: "windows") fn process_id(process: u64) -> u32 = "GetProcessId";
+    @target(os: "windows") fn create_file(@ptr path: [u16], access: u32, share: u32, security: Attributes, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
     @target(os: "windows") fn priority(child: u64, class: u32) -> i32 = "SetPriorityClass";
     @target(os: "windows") fn seal(@ptr data: [u64], label: u64, salt: u64, reserved: u64, prompt: u64, flags: u32, @ptr mut out: [u64]) -> i32 = "CryptProtectData";
     @target(os: "windows") fn unseal(@ptr data: [u64], label: u64, salt: u64, reserved: u64, prompt: u64, flags: u32, @ptr mut out: [u64]) -> i32 = "CryptUnprotectData";
@@ -53,6 +57,7 @@ pub shareable extern service Win {
     @target(os: "windows") fn length(at: u64, cap: u64) -> u64 = "wcsnlen";
     @target(os: "windows") fn read_wide(@ptr mut dst: [u16], src: u64, size: u64) -> u64 = "memcpy";
     @target(os: "windows") fn read_word(@ptr mut dst: [u64], src: u64, size: u64) -> u64 = "memcpy";
+    @target(os: "windows") fn write_wide(dst: u64, @ptr src: [u16], size: u64) -> u64 = "memcpy";
     @target(os: "windows") fn write_word(dst: u64, @ptr src: [u64], size: u64) -> u64 = "memcpy";
 
     @target(os: "windows") fn open_token(process: u64, access: u32, @ptr mut token: [u64]) -> i32 = "OpenProcessToken";

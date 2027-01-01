@@ -10,7 +10,8 @@ pub linear struct Child { priv running: Running, priv done: bool = false }
 @derive(Copy)
 pub struct ProcessError {}
 
-pub fn Child.start(exe: str, args: Vec<str>) -> Child needs { Win, std.sys.Process } fails { ProcessError } {
+/// Runs in `folder`, or this process's own when empty. Output is added to the file `log`, or dropped when empty.
+pub fn Child.start(exe: str, args: Vec<str>, folder: str = "", log: str = "") -> Child needs { Win, std.sys.Process } fails { ProcessError } {
     if std.os.target() is .Windows {
         let lib = Win.module(wide("ntdll.dll"))
         if lib == 0 { fail ProcessError {} }
@@ -25,19 +26,40 @@ pub fn Child.start(exe: str, args: Vec<str>) -> Child needs { Win, std.sys.Proce
         let limits: [u64; 18] = [0; 18]
         limits[2] = 0x2000 // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         if Win.limit_job(job, 9, limits, 144) == 0 { fail ProcessError {} }
-        let handle = start_win(exe, args, job) ?? fail ProcessError {}
+        let handle = start_win(exe, args, job, folder, log) ?? fail ProcessError {}
         return Child { running: .Windows { job, handle, suspend, resume } }
     }
-    let cmd = std.sys.Command { program: exe.clone(), args: args.clone(), cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 0 }
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true }) ?? fail ProcessError {}
+    let cmd = std.sys.Command { program: exe.clone(), args: args.clone(), cwd: folder.clone(), stdout: .Null, stderr: .Null, timeout_ns: 0 }
+    let out: std.sys.Stream = if log == "" { .Null } else { .File { path: log.clone(), append: true } }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: out.clone(), stderr: out.clone(), own_group: false, reset_sigpipe: true }) ?? fail ProcessError {}
     Child { running: .Unix(move child) }
 }
 
-/// Suspend once, then resume once. A failed transition leaves the caller's state unchanged.
+/// Suspend once, then resume once. On Windows this covers every process the child started.
+/// A failed transition leaves the caller's state unchanged.
 pub fn Child.pause(c: Child, stop: bool) -> bool needs { Win, ProcessApi, std.sys.Process } {
     if c.done { return false }
     match c.running {
-        .Windows { handle, suspend, resume, .. } => ProcessApi.process_action(if stop { suspend } else { resume }, handle) == 0
+        .Windows { job, handle, suspend, resume } => {
+            if !(std.os.target() is .Windows) { return false }
+            if ProcessApi.process_action(if stop { suspend } else { resume }, handle) != 0 { return false }
+            // A process can start another while the list is read, so look again until nothing is new.
+            let done: Vec<u32> = [Win.process_id(handle)]
+            loop {
+                let fresh = false
+                for id in members(job) {
+                    if done.contains(id) { continue }
+                    done.push(id)
+                    fresh = true
+                    let other = Win.open_process(0x0800, 0, id) // PROCESS_SUSPEND_RESUME
+                    if other == 0 { continue }
+                    let _ = ProcessApi.process_action(if stop { suspend } else { resume }, other)
+                    let _ = Win.close(other)
+                }
+                if !fresh { return true }
+            }
+            true
+        }
         .Unix(child) => {
             let sent: Option<()> = try std.sys.Process.kill(child.pid().to_u64(), if stop { std.os.SIGSTOP } else { std.os.SIGCONT })
             sent.is_some()
@@ -46,21 +68,39 @@ pub fn Child.pause(c: Child, stop: bool) -> bool needs { Win, ProcessApi, std.sy
 }
 
 /// On Windows, give other programs the processor and graphics card first, or go back to normal.
-/// False until the child starts using the graphics card, so ask again.
+/// Covers every process the child started. False until one uses the graphics card, so ask again.
 pub fn Child.yield_to_others(c: Child, on: bool) -> bool needs { Win, ProcessApi } {
     if c.done || !(std.os.target() is .Windows) { return false }
     match c.running {
-        .Windows { handle, .. } => {
-            let processor = Win.priority(handle, if on { 0x40 } else { 0x20 }) != 0 // IDLE or NORMAL_PRIORITY_CLASS
+        .Windows { job, .. } => {
             let lib = Win.library(c"gdi32.dll", 0, 0x800) // LOAD_LIBRARY_SEARCH_SYSTEM32
             if lib == 0 { return false }
             defer { let _ = Win.unload(lib) }
             let graphics = Win.address(lib, c"D3DKMTSetProcessSchedulingPriorityClass")
-            // D3DKMT_SCHEDULINGPRIORITYCLASS_IDLE or NORMAL.
-            processor && graphics != 0 && ProcessApi.graphics_priority(graphics, handle, if on { 0 } else { 2 }) == 0
+            let accepted = false
+            for id in members(job) {
+                let one = Win.open_process(0x0600, 0, id) // PROCESS_SET_INFORMATION | PROCESS_QUERY_INFORMATION
+                if one == 0 { continue }
+                let _ = Win.priority(one, if on { 0x40 } else { 0x20 }) // IDLE or NORMAL_PRIORITY_CLASS
+                // D3DKMT_SCHEDULINGPRIORITYCLASS_IDLE or NORMAL.
+                if graphics != 0 && ProcessApi.graphics_priority(graphics, one, if on { 0 } else { 2 }) == 0 { accepted = true }
+                let _ = Win.close(one)
+            }
+            accepted
         }
         .Unix(_) => false
     }
+}
+
+/// The processes in a job, up to 256.
+fn members(job: u64) -> Vec<u32> needs { Win } {
+    // JOBOBJECT_BASIC_PROCESS_ID_LIST: two 32-bit counts, then pointer-sized IDs.
+    let list: [u64; 257] = [0; 257]
+    let ids: Vec<u32> = []
+    let _ = Win.query_job(job, 3, mut list, 2056, 0)
+    let n = list[0] >> 32
+    for i in 0..n { if i < 256 { ids.push((list[i + 1] & 0xffff_ffff).to_u32()) } }
+    ids
 }
 
 /// None while running, then true on a clean exit or false on any other exit.
