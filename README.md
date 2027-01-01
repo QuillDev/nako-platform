@@ -10,7 +10,8 @@ Drawing belongs in [Nako Renderer](https://github.com/QuillDev/nako-renderer). I
 - **Browser pages** in `browser/`: input, the clipboard, accessibility and the app's messages for a WebAssembly window. `createHost` returns the imports, and its `present` calls the drawing function you pass.
 - **Android secrets and updates**: keys in Android Keystore, with or without a fingerprint, in [android/secrets](android/secrets/README.md), and opening the installer for a downloaded update in [android/install](android/install/README.md).
 - **Files, links, and processes** for interacting cleanly with the host OS.
-- **Background children** with timed waits, suspend, resume and cleanup. `Child.start` takes a program path and separate arguments. Always `defer Child.close(move child)`. On Windows 10 and later, closing the child or losing the parent ends the entire child process tree. Launch fails if Windows cannot assign the job.
+- **Background children** with timed waits, suspend, resume, low priority on Windows and cleanup. `Child.start` takes a program path and separate arguments. Always `defer Child.close(move child)`. On Windows 10 and later, closing the child or losing the parent ends the entire child process tree. Launch fails if Windows cannot assign the job.
+- **Graphics card load** and free memory through `graphics_load`, on Windows with an NVIDIA card.
 - **Windows user protection** for byte sequences using `protect_user` and `unprotect_user`. Neither function writes files.
 - **Audio capture and playback** with shared microphone and speaker queues.
 - **Conversations** through the default microphone and speakers without echo, on Windows and macOS. A Mac app needs `NSMicrophoneUsageDescription` and the `com.apple.security.device.audio-input` entitlement.
