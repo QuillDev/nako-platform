@@ -1,0 +1,48 @@
+/// How busy this computer is, for deciding which one should take work.
+namespace nako.platform
+
+pub shareable extern service SystemApi {
+    @target(os: "windows") fn times(mut idle: u64, mut kernel: u64, mut user: u64) -> i32 = "GetSystemTimes";
+    @target(os: "windows") fn memory(@ptr mut status: [u64]) -> i32 = "GlobalMemoryStatusEx";
+    @target(os: "windows") fn power(@ptr mut status: [u8]) -> i32 = "GetSystemPowerStatus";
+    @target(os: "macos") fn mac(@ptr mut out: [u64]) -> i32 = "platform_system_load";
+}
+
+/// `idle` and `total` are processor time since the computer started, in the system's own unit, so compare two readings. Memory is the unused part in bytes.
+@derive(Copy)
+pub struct SystemLoad { pub idle: u64, pub total: u64, pub memory: u64, pub battery: bool, pub graphics: Option<GraphicsLoad> }
+
+/// Percent of processor time in use since an earlier reading.
+pub fn SystemLoad.busy_since(now: SystemLoad, before: SystemLoad) -> u32 {
+    if now.total <= before.total || now.idle < before.idle { return 0 }
+    let all = now.total - before.total
+    let idle = now.idle - before.idle
+    if idle >= all { 0 } else { ((all - idle) * 100 / all).to_u32() }
+}
+
+/// None on Linux, or when the system won't say. A Mac's graphics card shares the computer's memory.
+pub fn system_load() -> Option<SystemLoad> needs { SystemApi, Nvml, Win } {
+    if std.os.target() is .MacOs {
+        let out: [u64; 5] = [0; 5] // Idle, total, free memory, on battery, graphics percent plus one.
+        if SystemApi.mac(mut out) != 0 { return .None }
+        return .Some(SystemLoad {
+            idle: out[0], total: out[1], memory: out[2], battery: out[3] == 1,
+            graphics: if out[4] == 0 { .None } else { .Some(GraphicsLoad { percent: (out[4] - 1).to_u32(), free: out[2] }) },
+        })
+    }
+    if !(std.os.target() is .Windows) { return .None }
+    let (idle, kernel, user): (u64, u64, u64) = (0, 0, 0)
+    let memory: [u64; 8] = [0; 8] // MEMORYSTATUSEX. The size goes in the first half of the first word, and free memory is the third.
+    memory[0] = 64
+    let power: [u8; 12] = [0; 12]
+    // Kernel time includes idle time.
+    if SystemApi.times(mut idle, mut kernel, mut user) == 0 || SystemApi.memory(mut memory) == 0 || SystemApi.power(mut power) == 0 { return .None }
+    .Some(SystemLoad { idle: idle, total: kernel + user, memory: memory[2], battery: power[0] == 0, graphics: graphics_load() })
+}
+
+test "processor use is the share that wasn't idle between two readings" {
+    let before = SystemLoad { idle: 100, total: 200, memory: 0, battery: false, graphics: .None }
+    let after = SystemLoad { idle: 125, total: 300, memory: 0, battery: false, graphics: .None }
+    assert after.busy_since(before) == 75
+    assert before.busy_since(after) == 0 && before.busy_since(before) == 0
+}

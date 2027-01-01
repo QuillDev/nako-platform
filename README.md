@@ -12,6 +12,7 @@ Drawing belongs in [Nako Renderer](https://github.com/QuillDev/nako-renderer). I
 - **Files, links, and processes** for interacting cleanly with the host OS.
 - **Background children** with timed waits, suspend, resume, low priority on Windows and cleanup. `Child.start` takes a program path and separate arguments, and optionally a folder to run in and a file to add its output to. On Windows, suspend and priority cover everything the child started. Always `defer Child.close(move child)`. On Windows 10 and later, closing the child or losing the parent ends the entire child process tree. Launch fails if Windows cannot assign the job.
 - **Graphics card load** and free memory through `graphics_load`, on Windows with an NVIDIA card.
+- **System load** through `system_load`: processor time, free memory, graphics use and whether it runs on battery, on Windows and macOS.
 - **Windows user protection** for byte sequences using `protect_user` and `unprotect_user`. Neither function writes files.
 - **Audio capture and playback** with shared microphone and speaker queues.
 - **Conversations** through the default microphone and speakers without echo, on Windows and macOS. A Mac app needs `NSMicrophoneUsageDescription` and the `com.apple.security.device.audio-input` entitlement.

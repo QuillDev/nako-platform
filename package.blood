@@ -28,9 +28,10 @@ Package {
             "WaitForSingleObject", "GetTickCount64", "waveInOpen", "waveInPrepareHeader", "waveInAddBuffer", "waveInStart"
             "waveInReset", "waveInUnprepareHeader", "waveInClose", "waveOutOpen", "waveOutPrepareHeader", "waveOutWrite"
             "waveOutGetPosition", "waveOutReset", "waveOutUnprepareHeader", "waveOutClose"
+            "GetSystemTimes", "GlobalMemoryStatusEx", "GetSystemPowerStatus", "platform_system_load"
         ]
         linux: Link { libs: ["dl"] }
-        macos: Link { c_sources: ["mac_voice.m", "mac_alerts.m"], c_flags: ["-fobjc-arc", "-Wall", "-Wextra"], frameworks: ["AVFoundation", "AudioToolbox", "CoreFoundation", "Foundation", "UserNotifications"] }
+        macos: Link { c_sources: ["mac_voice.m", "mac_alerts.m", "mac_load.m"], c_flags: ["-fobjc-arc", "-Wall", "-Wextra"], frameworks: ["AVFoundation", "AudioToolbox", "CoreFoundation", "Foundation", "IOKit", "UserNotifications"] }
         windows: Link { libs: ["crypt32", "advapi32", "ole32", "shell32", "shlwapi", "user32", "winmm"] }
     }
 }
