@@ -13,7 +13,16 @@ pub shareable extern service MacVoice {
 pub enum VoiceError { Unavailable, Denied, Failed }
 
 /// One at a time.
-pub linear struct Voice { priv dsp: VoiceDsp, priv speaker: Speaker }
+pub linear struct Voice { priv dsp: VoiceDsp, priv speaker: Speaker, priv silence: Speaker }
+
+/// 200 ms at 48 kHz.
+priv const SILENCE: u64 = 19200
+
+/// Some speakers give Windows' voice DSP nothing while they are idle, and then it holds back the microphone too. Silence keeps them going.
+priv fn keep_awake(mut silence: Speaker) needs { Win } {
+    silence.drop_played()
+    while silence.lines.len() < 3 { if !silence.play(0, Vec.zeroed_u8(SILENCE)) { return } }
+}
 
 pub fn Voice.open() -> Voice needs { Win, MediaApi, MacVoice } fails { VoiceError } {
     let dsp = VoiceDsp {}
@@ -24,12 +33,12 @@ pub fn Voice.open() -> Voice needs { Win, MediaApi, MacVoice } fails { VoiceErro
         if opened < 0 { fail VoiceError.Denied }
         if opened == 0 { fail VoiceError.Failed }
     } else { fail VoiceError.Unavailable }
-    Voice { dsp, speaker: Speaker {} }
+    Voice { dsp, speaker: Speaker {}, silence: Speaker {} }
 }
 
 /// Adds what was heard to `pcm`, waiting at most `ms` for it. False once the microphone is gone.
 pub fn Voice.read(mut v: Voice, mut pcm: Vec<u8>, ms: u32) -> bool needs { Win, MediaApi, MacVoice } {
-    if std.os.target() is .Windows { return v.dsp.read(mut pcm, ms) }
+    if std.os.target() is .Windows { keep_awake(mut v.silence); return v.dsp.read(mut pcm, ms) }
     if std.os.target() is .MacOs {
         let heard = Vec.zeroed_u8(19200)
         let n = MacVoice.read(mut heard, ms)
@@ -51,7 +60,7 @@ pub fn Voice.write(mut v: Voice, pcm: [u8]) -> Option<u64> needs { Win, MacVoice
 }
 
 pub fn Voice.close(move v: Voice) needs { Win, MediaApi, MacVoice } {
-    let Voice { dsp, speaker } = move v
-    if std.os.target() is .Windows { dsp.close(); speaker.hush(0); speaker.close_idle() }
+    let Voice { dsp, speaker, silence } = move v
+    if std.os.target() is .Windows { dsp.close(); speaker.hush(0); speaker.close_idle(); silence.hush(0); silence.close_idle() }
     if std.os.target() is .MacOs { MacVoice.close() }
 }
