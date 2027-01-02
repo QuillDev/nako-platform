@@ -33,6 +33,9 @@ public final class VoiceCall {
     private int waiting;
     private AudioRecord mic;
     private AudioTrack speaker;
+    /** Where to play as media, which skips the processing and volume of phone calls. Null to play as a call, as Bluetooth headsets need. */
+    private volatile AudioDeviceInfo media;
+    private AudioDeviceInfo playing;
     private AcousticEchoCanceler echo;
     private volatile boolean held;
     private volatile boolean over;
@@ -46,7 +49,7 @@ public final class VoiceCall {
         this.context = context;
         audio = context.getSystemService(AudioManager.class);
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-            .setAudioAttributes(attributes())
+            .setAudioAttributes(attributes(AudioAttributes.USAGE_VOICE_COMMUNICATION))
             .setOnAudioFocusChangeListener(change -> held = change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, new Handler(Looper.getMainLooper()))
             .build();
     }
@@ -73,8 +76,14 @@ public final class VoiceCall {
         if (call != null) call.over = true;
     }
 
-    private static AudioAttributes attributes() {
-        return new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
+    /** Whether one runs and plays at the media volume. */
+    public static boolean playsMedia() {
+        VoiceCall call = running;
+        return call != null && call.media != null;
+    }
+
+    private static AudioAttributes attributes(int usage) {
+        return new AudioAttributes.Builder().setUsage(usage).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
     }
 
     private boolean start() {
@@ -89,17 +98,25 @@ public final class VoiceCall {
             echo = AcousticEchoCanceler.create(mic.getAudioSessionId());
             if (echo != null) echo.setEnabled(true);
         }
-        int out = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
-        speaker = new AudioTrack.Builder()
-            .setAudioAttributes(attributes())
-            .setAudioFormat(new AudioFormat.Builder().setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-            .setBufferSizeInBytes(Math.max(out, PIECE * 4))
-            .setSessionId(mic.getAudioSessionId())
-            .build();
-        if (speaker.getState() != AudioTrack.STATE_INITIALIZED) return false;
-        speaker.play();
+        if (!openSpeaker()) return false;
         mic.startRecording();
         return mic.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING;
+    }
+
+    private boolean openSpeaker() {
+        if (speaker != null) speaker.release();
+        playing = media;
+        int out = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+        AudioTrack.Builder track = new AudioTrack.Builder()
+            .setAudioAttributes(attributes(playing != null ? AudioAttributes.USAGE_MEDIA : AudioAttributes.USAGE_VOICE_COMMUNICATION))
+            .setAudioFormat(new AudioFormat.Builder().setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+            .setBufferSizeInBytes(Math.max(out, PIECE * 4));
+        if (playing == null) track.setSessionId(mic.getAudioSessionId());
+        speaker = track.build();
+        if (speaker.getState() != AudioTrack.STATE_INITIALIZED) return false;
+        if (playing != null) speaker.setPreferredDevice(playing);
+        speaker.play();
+        return true;
     }
 
     /** The next 20 ms from the microphone, or null once it is gone. */
@@ -111,6 +128,7 @@ public final class VoiceCall {
             if (n <= 0) return null;
             at += n;
         }
+        if (playing != media && !openSpeaker()) return null;
         // Silence keeps the speaker running between sounds.
         byte[] next = new byte[PIECE];
         int n = Math.min(waiting, PIECE);
@@ -155,6 +173,9 @@ public final class VoiceCall {
             if (rank(device.getType()) > (best == null ? 0 : rank(best.getType()))) best = device;
         }
         if (best != null) audio.setCommunicationDevice(best);
+        boolean plain = best != null && (wired(best.getType()) || best.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER);
+        // The same device keeps its object, so the speaker isn't opened again for nothing.
+        if (!plain) media = null; else if (media == null || media.getId() != best.getId()) media = best;
     }
 
     private static boolean wired(int type) {

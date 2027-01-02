@@ -16,4 +16,4 @@ Ask for the microphone before `open`, and open while the app is on the screen. T
 
  Call everything from one thread and read without pause: each read also plays the next sound.
 
-It uses a headset when one is connected and the loudspeaker otherwise, and follows changes during the call. Before Android 12 that means wired headsets only. A phone call holds the conversation in silence until it ends.
+It uses a headset when one is connected and the loudspeaker otherwise, and follows changes during the call. Before Android 12 that means wired headsets only. From Android 12 on, the loudspeaker and wired headsets play as media, without the processing of phone calls. While `VoiceCall.playsMedia()`, send the volume keys to `STREAM_MUSIC`. A phone call holds the conversation in silence until it ends.

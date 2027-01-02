@@ -9,9 +9,11 @@ priv const LOOK: u64 = 672
 const STRETCH_HOLDS: i64 = 60_000_000
 
 /// `tail` follows the last piece and fades out under the next one. `at` is where that one belongs in `waiting`.
-struct Stretch { waiting: Vec<i16> = [], tail: Vec<i16> = [], at: u64 = 0 }
+pub struct Stretch { waiting: Vec<i16> = [], tail: Vec<i16> = [], at: u64 = 0 }
 
-fn Stretch.clear(mut s: Stretch) { s = Stretch {} }
+pub fn Stretch.new() -> Stretch { Stretch {} }
+
+pub fn Stretch.clear(mut s: Stretch) { s = Stretch {} }
 
 priv fn likeness(tail: [i16], sound: [i16], from: u64, step: u64) -> f64 {
     let both = 0.0
@@ -44,7 +46,7 @@ priv fn best_start(tail: [i16], sound: [i16], from: u64) -> u64 {
 }
 
 /// Takes signed 16-bit mono sound and returns what is ready at `rate` thousandths of its speed. `last` also lets out what was held back.
-fn Stretch.take(mut s: Stretch, pcm: [u8], rate: i64, last: bool) -> Vec<u8> {
+pub fn Stretch.take(mut s: Stretch, pcm: [u8], rate: i64, last: bool) -> Vec<u8> {
     for i in 0..pcm.len() / 2 { s.waiting.push(std.bytes.load_i16_le(pcm, i * 2)) }
     let real = s.waiting.len()
     let window = LOOK + SPAN + FADE
