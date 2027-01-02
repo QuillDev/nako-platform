@@ -1,0 +1,27 @@
+namespace nako.platform
+
+priv fn tone(samples: u64, hz: f64) -> Vec<u8> {
+    let out = Vec.filled(samples * 2, 0u8)
+    for i in 0..samples { std.bytes.store_u16_le_slice(mut out, i * 2, (std.f64.sin(i.to_f64() * hz * 6.283185307 / 48000.0) * 8000.0).to_i16().to_u16()) }
+    out
+}
+
+/// Times the sound goes from below zero to above it each second.
+priv fn pitch(pcm: [u8]) -> f64 {
+    let rises = 0u64
+    for i in 1..pcm.len() / 2 { if std.bytes.load_i16_le(pcm, i * 2 - 2) < 0i16 && std.bytes.load_i16_le(pcm, i * 2) >= 0i16 { rises += 1 } }
+    rises.to_f64() * 48000.0 / (pcm.len() / 2).to_f64()
+}
+
+test "sound played faster or slower takes less or more time at the same pitch" {
+    for rate in [500i64, 1500, 2000] {
+        let s = Stretch {}
+        let sound = tone(96000, 220.0)
+        let heard: Vec<u8> = []
+        // Decoders hand over about 26 ms at a time.
+        for i in 0..77 { heard.append_cloned(s.take(sound[i * 2496..std.num.min((i + 1) * 2496, sound.len())], rate, i == 76)) }
+        let wanted = 96000.0 * 1000.0 / rate.to_f64()
+        assert std.f64.abs((heard.len() / 2).to_f64() - wanted) < 3000.0
+        assert std.f64.abs(pitch(heard.view_of()) - 220.0) < 6.0
+    }
+}

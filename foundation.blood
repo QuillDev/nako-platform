@@ -118,7 +118,7 @@ priv fn mark_mp4(stream: u64) needs { MediaApi } {
 
 fn Reader.open(mut r: Reader, data: [u8], video: bool, pipe: u64, size: u64) -> bool needs { MediaApi, Win } {
     if pipe == 0 && (data.len() < 12 || data.len() > 0xffffffff) { return false }
-    let mp4 = video || std.bytes.eq(data[4..8], std.bytes.of_str("ftyp"))
+    let mp4 = video || (pipe == 0 && std.bytes.eq(data[4..8], std.bytes.of_str("ftyp")))
     if mp4 && !movie(data, pipe, if pipe == 0 { data.len() } else { size }) { return false }
     // System32 only. Windows N without the Media Feature Pack can still run the app.
     r.core = MediaApi.library(c"mfplat.dll", 0, 0x800)
