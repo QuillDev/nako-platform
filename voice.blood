@@ -1,5 +1,5 @@
 /// The default microphone and speakers for a conversation, as signed 16-bit little-endian mono samples at 48 kHz.
-/// The system removes what the speakers play from what the microphone hears. Windows and macOS only.
+/// The system removes what the speakers play from what the microphone hears. Windows and macOS only. Android has `android/voice`.
 namespace nako.platform
 
 pub shareable extern service MacVoice {
