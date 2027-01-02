@@ -1,5 +1,6 @@
 package moe.quill.platform;
 
+import android.app.Notification;
 import android.content.Context;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceCallback;
@@ -22,6 +23,9 @@ public final class VoiceCall {
     /** 20 ms. */
     private static final int PIECE = RATE * 2 / 50;
 
+    private static volatile VoiceCall running;
+
+    private final Context context;
     private final AudioManager audio;
     private final AudioFocusRequest focus;
     /** Up to half a second of sound that waits to be played. */
@@ -31,6 +35,7 @@ public final class VoiceCall {
     private AudioTrack speaker;
     private AcousticEchoCanceler echo;
     private volatile boolean held;
+    private volatile boolean over;
 
     private final AudioDeviceCallback devices = new AudioDeviceCallback() {
         @Override public void onAudioDevicesAdded(AudioDeviceInfo[] added) { route(); }
@@ -38,6 +43,7 @@ public final class VoiceCall {
     };
 
     private VoiceCall(Context context) {
+        this.context = context;
         audio = context.getSystemService(AudioManager.class);
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
             .setAudioAttributes(attributes())
@@ -45,16 +51,26 @@ public final class VoiceCall {
             .build();
     }
 
-    /** Null when the microphone or speaker can't start, or a phone call has them. */
-    public static VoiceCall open(Context context) {
+    /** Null when the microphone or speaker can't start, or a phone call has them. Shows `note` while it runs, to keep going off the screen. */
+    public static VoiceCall open(Context context, Notification note) {
         VoiceCall call = new VoiceCall(context.getApplicationContext());
         try {
-            if (call.start()) return call;
+            if (call.start()) {
+                running = call;
+                VoiceService.start(call.context, note);
+                return call;
+            }
         } catch (RuntimeException e) {
             android.util.Log.w("VoiceCall", "Could not start", e);
         }
         call.close();
         return null;
+    }
+
+    /** Ends the one that runs, from any thread. Its next read answers null. */
+    static void end() {
+        VoiceCall call = running;
+        if (call != null) call.over = true;
     }
 
     private static AudioAttributes attributes() {
@@ -88,6 +104,7 @@ public final class VoiceCall {
 
     /** The next 20 ms from the microphone, or null once it is gone. */
     public byte[] read() {
+        if (over) return null;
         byte[] heard = new byte[PIECE];
         for (int at = 0; at < PIECE;) {
             int n = mic.read(heard, at, PIECE - at);
@@ -114,6 +131,8 @@ public final class VoiceCall {
     }
 
     public void close() {
+        running = null;
+        VoiceService.stop(context);
         audio.unregisterAudioDeviceCallback(devices);
         if (echo != null) echo.release();
         if (mic != null) mic.release();
