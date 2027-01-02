@@ -1,0 +1,70 @@
+/// Plays sound faster or slower at the pitch it was recorded in. Short pieces are laid over each other where they match best.
+namespace nako.platform
+
+/// In samples at 48 kHz: one piece, how long it fades into the next, and how far to look for the best match.
+priv const SPAN: u64 = 1440
+priv const FADE: u64 = 288
+priv const LOOK: u64 = 672
+/// How much sound waits for the next piece, in nanoseconds.
+const STRETCH_HOLDS: i64 = 60_000_000
+
+/// `tail` follows the last piece and fades out under the next one. `at` is where that one belongs in `waiting`.
+struct Stretch { waiting: Vec<i16> = [], tail: Vec<i16> = [], at: u64 = 0 }
+
+fn Stretch.clear(mut s: Stretch) { s = Stretch {} }
+
+priv fn likeness(tail: [i16], sound: [i16], from: u64, step: u64) -> f64 {
+    let both = 0.0
+    let size = 1.0
+    let i = 0u64
+    while i < FADE {
+        let x = sound[from + i].to_f64()
+        both += tail[i].to_f64() * x
+        size += x * x
+        i += step
+    }
+    both / std.f64.sqrt(size)
+}
+
+/// Looks roughly first, then around the best place found.
+priv fn best_start(tail: [i16], sound: [i16], from: u64) -> u64 {
+    let best = from
+    let most = likeness(tail, sound, from, 4)
+    for i in 1..LOOK / 4 {
+        let like = likeness(tail, sound, from + i * 4, 4)
+        if like > most { most = like; best = from + i * 4 }
+    }
+    let near = best
+    most = likeness(tail, sound, near, 1)
+    for at in std.num.max(near, from + 3) - 3..near + 4 {
+        let like = likeness(tail, sound, at, 1)
+        if like > most { most = like; best = at }
+    }
+    best
+}
+
+/// Takes signed 16-bit mono sound and returns what is ready at `rate` thousandths of its speed. `last` also lets out what was held back.
+fn Stretch.take(mut s: Stretch, pcm: [u8], rate: i64, last: bool) -> Vec<u8> {
+    for i in 0..pcm.len() / 2 { s.waiting.push(std.bytes.load_i16_le(pcm, i * 2)) }
+    let real = s.waiting.len()
+    let window = LOOK + SPAN + FADE
+    if last { for _ in 0..window { s.waiting.push(0i16) } }
+    let out: Vec<i16> = []
+    while s.at + window <= s.waiting.len() && (!last || s.at < real) {
+        let from = if s.tail.is_empty() { s.at } else { best_start(s.tail.view_of(), s.waiting.view_of(), s.at) }
+        for i in 0..SPAN {
+            let x = s.waiting[from + i].to_i32()
+            if i < s.tail.len() { let k = i.to_i32(); x = (s.tail[i].to_i32() * (FADE.to_i32() - k) + x * k) / FADE.to_i32() }
+            out.push(x.to_i16())
+        }
+        s.tail = s.waiting[from + SPAN..from + SPAN + FADE].to_vec()
+        s.at += SPAN * rate.to_u64() / 1000
+    }
+    let used = std.num.min(s.at, s.waiting.len())
+    s.waiting.drop_front(used)
+    s.at -= used
+    if last { s.clear() }
+    let bytes = Vec.filled(out.len() * 2, 0u8)
+    for i in 0..out.len() { std.bytes.store_u16_le_slice(mut bytes, i * 2, out[i].to_u16()) }
+    bytes
+}

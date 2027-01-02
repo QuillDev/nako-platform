@@ -3,7 +3,7 @@ namespace nako.platform
 
 struct WindowsPlayer {
     reader: Reader = Reader {}, video: Track = Track { stream: VIDEO_STREAM }, audio: Track = Track { stream: AUDIO_STREAM }
-    out: Speaker = Speaker {}, volume: i32 = 1000, rate: i64 = 1000
+    stretch: Stretch = Stretch {}, out: Speaker = Speaker {}, volume: i32 = 1000, rate: i64 = 1000
     state: i64 = PAUSED, tick: u64 = 0, pos: i64 = 0, preview: bool = true
 }
 
@@ -21,6 +21,7 @@ fn WindowsPlayer.seek(mut p: WindowsPlayer, at: i64) needs { MediaApi, Win } {
     p.out.hush(0)
     p.video.clear()
     p.audio.clear()
+    p.stretch.clear()
     if !p.reader.seek(ns) { p.state = FAILED; return }
     p.video.ended = false
     p.audio.ended = false
@@ -80,13 +81,12 @@ priv fn WindowsPlayer.frame(mut p: WindowsPlayer) -> Option<Picture> needs { Med
     .None
 }
 
-/// Mix signed 16-bit PCM to the speaker's 48 kHz mono format at the chosen speed.
-priv fn mono_pcm(bytes: [u8], channels: u64, hz: u64, rate: i64, volume: i32) -> Vec<u8> {
-    let step = hz * rate.to_u64()
-    let count = bytes.len() / (channels * 2) * 48_000_000 / step
+/// Mix signed 16-bit PCM to the speaker's 48 kHz mono format.
+priv fn mono_pcm(bytes: [u8], channels: u64, hz: u64, volume: i32) -> Vec<u8> {
+    let count = bytes.len() / (channels * 2) * 48_000 / hz
     let pcm = Vec.filled(count * 2, 0u8)
     for i in 0..count {
-        let frame = i * step / 48_000_000
+        let frame = i * hz / 48_000
         let sum: i32 = 0
         for c in 0..channels {
             let at = (frame * channels + c) * 2
@@ -100,13 +100,20 @@ priv fn mono_pcm(bytes: [u8], channels: u64, hz: u64, rate: i64, volume: i32) ->
 
 priv fn WindowsPlayer.sound(mut p: WindowsPlayer) needs { MediaApi, Win } {
     p.out.drop_played()
+    let ahead = 80_000 * p.rate + if p.rate == 1000 { 0 } else { STRETCH_HOLDS }
     for _ in 0..12 {
-        if p.out.lines.len() >= 16 { return }
+        if p.out.lines.len() >= 16 || p.audio.ended { return }
         if !p.audio.read(mut p.reader) { p.state = FAILED; return }
-        if p.audio.sample == 0 || p.audio.at - p.pos > 80_000 * p.rate { return }
-        if p.volume == 0 || p.pos - p.audio.at > std.num.max(p.audio.duration, 80_000_000) { p.audio.clear(); continue }
-        let .Some(bytes) = p.audio.take(1_048_576) else { p.state = FAILED; return }
-        let pcm = mono_pcm(bytes, p.reader.channels, p.reader.hz, p.rate, p.volume)
+        if !p.audio.ended && (p.audio.sample == 0 || p.audio.at - p.pos > ahead) { return }
+        let pcm: Vec<u8> = []
+        if p.audio.sample != 0 {
+            if p.volume == 0 || p.pos - p.audio.at > std.num.max(p.audio.duration, 80_000_000) { p.audio.clear(); continue }
+            let .Some(bytes) = p.audio.take(1_048_576) else { p.state = FAILED; return }
+            pcm = mono_pcm(bytes, p.reader.channels, p.reader.hz, p.volume)
+        }
+        // Once changed, the speed stays with the stretcher, since it still holds some sound.
+        if p.rate != 1000 || !p.stretch.tail.is_empty() || !p.stretch.waiting.is_empty() { pcm = p.stretch.take(pcm.view_of(), p.rate, p.audio.ended) }
+        if pcm.is_empty() { continue }
         if !p.out.play(0, pcm) && p.reader.width == 0 { p.state = FAILED; return }
     }
 }
