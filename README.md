@@ -26,7 +26,7 @@ On Windows, `win32.Floating` presents premultiplied RGBA frames in a transparent
 
 ## Use it
 
-Requires Blood 0.0.27. Add this repository as a submodule, register it and the `window/` packages you need as workspace members, and depend on `nako.platform` with `allow_ffi: true`. Provide `std.Unsafe` and the host services you need at your application root.
+Requires Blood 0.0.30. Add this repository as a submodule, register it and the `window/` packages you need as workspace members, and depend on `nako.platform` with `allow_ffi: true`. Provide `std.Unsafe` and the host services you need at your application root.
 
 Check the package on its own:
 
